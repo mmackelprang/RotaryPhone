@@ -485,8 +485,12 @@ if ($rsyncAvailable) {
   # found 2026-09-09, re-listed against the box and the local publish tree 2026-09-25,
   # and NOT fixed here because it is out of the auto-relogin arc's scope
   # (docs/archive/gv-auth/gv-auto-relogin.md §0.2, Q7):
-  #   /opt/rotary-phone/refresh-gv-cookies.sh   <- the load-bearing */20 cookie cron
-  #   /opt/rotary-phone/mute-gv-browser.py
+  #   /opt/rotary-phone/refresh-gv-cookies.sh   <- the load-bearing */20 cookie cron. Since
+  #   /opt/rotary-phone/mute-gv-browser.py         2026-12-03 both are in deploy/ and are
+  #                                                re-installed by install-gv-cookie-refresh.sh
+  #                                                AFTER this sync. They are ALSO excluded below
+  #                                                (anchored, top level only) so the cron never
+  #                                                fires into the gap between the two.
   #   /opt/rotary-phone/scripts/
   #   /opt/rotary-phone/ChromeExtension/
   #   /opt/rotary-phone/*.bak*                  <- every hand-made config backup
@@ -496,6 +500,8 @@ if ($rsyncAvailable) {
   rsync -az --delete `
     --exclude 'appsettings.Production.json' `
     --exclude 'gv-account.conf' `
+    --exclude '/refresh-gv-cookies.sh' `
+    --exclude '/mute-gv-browser.py' `
     --exclude 'data/' `
     --exclude 'logs/' `
     -e ssh `
@@ -1008,6 +1014,21 @@ ssh $SshTarget "bash ${TargetPath}/deploy/check-installed-drift.sh --group relog
 $reloginDriftExit = $LASTEXITCODE
 if ($reloginInstallExit -ne 0) { Write-Host "  the GV auto-relogin installer FAILED (exit $reloginInstallExit) -- the drift report above states what is installed. Not fatal." -ForegroundColor Red }
 if ($reloginDriftExit -ne 0) { Write-Host "  (auto-relogin is not in sync -- see above. Not fatal.)" -ForegroundColor Yellow }
+
+# --- GV cookie-refresh cron scripts: install and report ---
+# refresh-gv-cookies.sh (the load-bearing */20 cron, also rotary-phone-cookies.service) and
+# mute-gv-browser.py were box-only until 2026-12-03, when the mute script's unbounded wait
+# leaked 88 processes and ~1 GB of swap (docs/prompts/2026-12-03-radioconsole-mute-gv-
+# browser-process-leak.md). The installer copies them from deploy/ into ${TargetPath}/ by
+# atomic rename, which also restores them after the rsync --delete above.
+# FATAL, like the alarm group: this is the cron that keeps the cookies fresh. A failed install
+# leaves the previous files in place, so failing here stops a false "Deploy Complete", nothing more.
+ssh $SshTarget "bash ${TargetPath}/deploy/install-gv-cookie-refresh.sh"
+$cookieInstallExit = $LASTEXITCODE
+ssh $SshTarget "bash ${TargetPath}/deploy/check-installed-drift.sh --group cookies --ship-dir '${TargetPath}/deploy'"
+$cookieDriftExit = $LASTEXITCODE
+if ($cookieInstallExit -ne 0) { throw "the GV cookie-refresh installer failed (exit $cookieInstallExit) -- the drift report above states what is actually on the box" }
+if ($cookieDriftExit -ne 0) { throw "the cookie-refresh scripts' installed state does not match what was shipped (exit $cookieDriftExit) -- see the drift report above" }
 
 Write-Host ""
 Write-Host "=== Deploy Complete ===" -ForegroundColor Green
