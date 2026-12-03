@@ -4,6 +4,6 @@
 # platform the checkout happens on.
 *.sh text eol=lf
 deploy/systemd/* text eol=lf
-# Python that ships from deploy/ runs on the box and is hashed into the drift manifest
-# on the deploying (Windows) machine; pin it to LF so both ends hash the same bytes.
+# Python that ships from deploy/ runs on the box; pin it to LF like the shell scripts so a
+# Windows checkout never ships "#!/usr/bin/env python3^M" (fatal if run directly).
 deploy/*.py text eol=lf

@@ -17,7 +17,9 @@ Now:
   * the websocket handshake has open_timeout and close has close_timeout;
   * each recv has a per-step timeout;
   * the whole async part sits under one overall wait_for.
-refresh-gv-cookies.sh also runs this under `timeout`, as a second guard.
+The /json timeout is per socket operation, not a total, so the end-to-end bound is
+the one refresh-gv-cookies.sh adds with `timeout`; this file's bounds exist so the
+script normally exits on its own and says why.
 
 Exit 0 = at least one GV tab acknowledged the mute.
 Exit 1 = no GV tab, CDP unreachable, an error, or a timeout. The reason goes to stderr.
@@ -27,7 +29,9 @@ even when nothing was muted.)
 Environment overrides exist for deploy/tests/repro-mute-gv-browser.sh:
   MUTE_GV_CDP_URL        default http://localhost:9224
   MUTE_GV_STEP_TIMEOUT   seconds per network step, default 5
-  MUTE_GV_TOTAL_TIMEOUT  seconds for all tabs together, default 15
+  MUTE_GV_TOTAL_TIMEOUT  seconds for all tabs together, default 12
+                         (5 for /json + 12 + 1 close + start-up stays under the
+                         wrapper's 20 s hard limit, so the script reports its own reason)
 """
 import asyncio
 import json
@@ -39,13 +43,21 @@ import websockets
 
 CDP_URL = os.environ.get("MUTE_GV_CDP_URL", "http://localhost:9224").rstrip("/")
 STEP = float(os.environ.get("MUTE_GV_STEP_TIMEOUT", "5"))
-TOTAL = float(os.environ.get("MUTE_GV_TOTAL_TIMEOUT", "15"))
+TOTAL = float(os.environ.get("MUTE_GV_TOTAL_TIMEOUT", "12"))
 
-MUTE_JS = """document.querySelectorAll("audio,video").forEach(e=>{e.muted=true;e.volume=0;e.pause()});
+# ⚠ MUST BE IDEMPOTENT. It runs every 20 minutes into the same page, and
+# Runtime.evaluate runs a classic script in the page's global scope, where a top-level
+# `const` persists. The original declared `const O=window.Audio` at top level, so every
+# run after the first in a page load was an early SyntaxError ("Identifier 'O' has
+# already been declared") and nothing ran. Hence the IIFE, and the __gvMuted guard so
+# the Audio/play wrappers are installed once instead of stacking.
+MUTE_JS = """(()=>{
+document.querySelectorAll("audio,video").forEach(e=>{e.muted=true;e.volume=0;e.pause()});
+if(!window.__gvMuted){window.__gvMuted=1;
 const O=window.Audio;window.Audio=function(...a){const x=new O(...a);x.muted=true;x.volume=0;return x};
 window.Audio.prototype=O.prototype;
-HTMLAudioElement.prototype.play=function(){this.muted=true;this.volume=0;return Promise.resolve()};
-"ok" """
+HTMLAudioElement.prototype.play=function(){this.muted=true;this.volume=0;return Promise.resolve()}}
+return "ok"})()"""
 
 
 async def mute_tab(ws_url):
@@ -64,14 +76,16 @@ async def mute_tab(ws_url):
                 return
 
 
-async def mute_all(ws_urls):
+async def mute_all(targets):
     muted = 0
-    for url in ws_urls:
+    for t in targets:
         try:
-            await mute_tab(url)
+            await mute_tab(t["webSocketDebuggerUrl"])
             muted += 1
         except Exception as e:  # one bad tab must not stop the others
-            print(f"mute-gv-browser: tab {url}: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"mute-gv-browser: {t.get('type')} {t.get('url', '')[:80]} "
+                  f"({t['webSocketDebuggerUrl'].rsplit('/', 1)[-1]}): {type(e).__name__}: {e}",
+                  file=sys.stderr)
     return muted
 
 
@@ -84,14 +98,17 @@ def main():
               file=sys.stderr)
         return 1
 
-    ws_urls = [t["webSocketDebuggerUrl"] for t in tabs
-               if "voice.google.com" in t.get("url", "") and t.get("webSocketDebuggerUrl")]
-    if not ws_urls:
-        print("mute-gv-browser: no voice.google.com tab with a debugger URL", file=sys.stderr)
+    # Pages only: a voice.google.com service worker or iframe target can also be listed,
+    # may never answer Runtime.evaluate, and would spend the budget ahead of the page.
+    targets = [t for t in tabs
+               if t.get("type") == "page" and "voice.google.com" in t.get("url", "")
+               and t.get("webSocketDebuggerUrl")]
+    if not targets:
+        print("mute-gv-browser: no voice.google.com page with a debugger URL", file=sys.stderr)
         return 1
 
     try:
-        muted = asyncio.run(asyncio.wait_for(mute_all(ws_urls), TOTAL))
+        muted = asyncio.run(asyncio.wait_for(mute_all(targets), TOTAL))
     except asyncio.TimeoutError:
         print(f"mute-gv-browser: gave up after {TOTAL:g}s overall", file=sys.stderr)
         return 1

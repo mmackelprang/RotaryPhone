@@ -8,8 +8,9 @@
 # accepted the websocket and never answered held the process forever, and the */20
 # cron added one per tick: 88 processes, about 1 GB of swap.
 #
-# Case N is the NEGATIVE CONTROL: the pre-fix script, verbatim from the box except
-# for its URL, against the same "hang" stub MUST still be running when `timeout`
+# Case N is the NEGATIVE CONTROL: the pre-fix script's control flow, verbatim from
+# the box except for its URL and a trivial expression (the hang does not depend on
+# the expression), against the same "hang" stub MUST still be blocked when `timeout`
 # kills it. If N ever passes for the wrong reason, the stub no longer reproduces
 # the defect and every "exits in time" case below proves nothing.
 #
@@ -91,7 +92,8 @@ check    "A  stderr names the timeout" named "$r"
 echo "== B: reply — healthy tab is muted"
 start_stub reply; run_mute
 check "B  exit 0" 0 "$RC"
-check "B  exactly one Runtime.evaluate, to the GV tab only" 1 "$(received_evaluates)"
+check "B  exactly one Runtime.evaluate" 1 "$(received_evaluates)"
+check "B  ...sent to the GV page, not the GV service worker" 1 "$(grep -c '"_path": "/devtools/page/GV"' "$STUB_LOG")"
 check "B  it carries the mute expression" 1 "$(grep -c 'HTMLAudioElement.prototype.play' "$STUB_LOG")"
 
 echo "== C: events before the reply"
@@ -101,6 +103,19 @@ check "C  exit 0 (events skipped, id 1 found)" 0 "$RC"
 echo "== D: CDP error reply"
 start_stub error; run_mute
 check "D  exit 1" 1 "$RC"
+
+echo "== D2: the page threw (exceptionDetails)"
+start_stub exception; run_mute
+check "D2 exit 1" 1 "$RC"
+case "$ERR" in *exceptionDetails*) r=named ;; *) r="$ERR" ;; esac
+check "D2 stderr carries the page's exception" named "$r"
+
+echo "== A2: events forever, never a reply — only the OVERALL bound ends it"
+start_stub flood; run_mute
+check    "A2 exit 1" 1 "$RC"
+check_le "A2 bounded by TOTAL" 5 "$ELAPSED"
+case "$ERR" in *"gave up after 3s overall"*) r=named ;; *) r="$ERR" ;; esac
+check    "A2 stderr says the overall bound fired" named "$r"
 
 echo "== E: handshake never completes"
 start_stub silent; run_mute
@@ -118,6 +133,47 @@ DEAD_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0))
 CDP_URL="http://127.0.0.1:${DEAD_PORT}"; run_mute
 check    "G  exit 1" 1 "$RC"
 check_le "G  bounded" 2 "$ELAPSED"
+
+# ---- the page script must survive running twice in one page load ----
+# Every 20 minutes into the same page. Runtime.evaluate runs a classic script in the
+# global scope, so a top-level const/let from run 1 makes run 2 an early SyntaxError.
+# The negative control is the pre-fix expression, which must fail on run 2.
+echo "== S: MUTE_JS is idempotent (node vm)"
+if command -v node >/dev/null 2>&1; then
+    python3 - "$MUTE" > "$WORK/mute.js" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m); sys.stdout.write(m.MUTE_JS)
+PY
+    cat > "$WORK/pre-fix.js" <<'JS'
+document.querySelectorAll("audio,video").forEach(e=>{e.muted=true;e.volume=0;e.pause()});
+const O=window.Audio;window.Audio=function(...a){const x=new O(...a);x.muted=true;x.volume=0;return x};
+window.Audio.prototype=O.prototype;
+HTMLAudioElement.prototype.play=function(){this.muted=true;this.volume=0;return Promise.resolve()};
+"ok"
+JS
+    cat > "$WORK/twice.js" <<'JS'
+const vm = require("vm"), fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const el = { muted: false, volume: 1, paused: false, pause() { this.paused = true; } };
+function HTMLAudioElement() {}
+const ctx = { document: { querySelectorAll: () => [el] }, Audio: function Audio() {}, HTMLAudioElement };
+ctx.window = ctx; vm.createContext(ctx);
+const out = [];
+try {
+  out.push(vm.runInContext(src, ctx)); const a1 = ctx.Audio;
+  el.muted = false; el.paused = false;
+  out.push(vm.runInContext(src, ctx));
+  out.push(ctx.Audio === a1 ? "not-stacked" : "stacked");
+  out.push(el.muted && el.paused ? "resweep" : "no-resweep");
+} catch (e) { out.push("threw:" + e.name); }
+console.log(out.join(" "));
+JS
+    check "S  fixed JS: twice, wrappers not stacked, elements re-muted" "ok ok not-stacked resweep" "$(node "$WORK/twice.js" "$WORK/mute.js")"
+    check "S  negative control: pre-fix JS throws on run 2" "ok threw:SyntaxError" "$(node "$WORK/twice.js" "$WORK/pre-fix.js")"
+else
+    echo "  SKIP S: node not installed — MUTE_JS idempotence NOT checked"
+fi
 
 # ---- refresh-gv-cookies.sh: the outer guard, and honest logging ----
 mkdir -p "$WORK/bin"

@@ -103,6 +103,9 @@ scripts existed only on the box, so neither had been reviewed or tested.
 **Fix:** both now live in `deploy/`. Every wait in the mute script is bounded: the `/json` fetch, the
 handshake, each `recv`, and an overall cap. The cron wrapper adds `timeout -k 5 20` and a curl
 `--max-time`, and it no longer logs "Browser muted" when nothing was muted.
+Review also found the page script was not idempotent: a top-level `const` made every run after the first
+in a page load a SyntaxError, which the old script hid by exiting 0. It is now an IIFE with a guard,
+and the script targets `type: page` only.
 `install-gv-cookie-refresh.sh` installs both on every deploy, which is checked by drift group `cookies`.
 The rsync `--delete` branch of the deploy now excludes them as well. Test:
 `deploy/tests/repro-mute-gv-browser.sh`, whose negative control runs the pre-fix script against the
