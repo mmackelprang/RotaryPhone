@@ -32,3 +32,10 @@ This is RotaryPhone's to look into and is **not fixed by this change**. For you,
 ## Nothing changes on your side
 
 No BT, audio, WirePlumber or adapter changes. No API changes.
+
+## Addendum, same day: the frozen tab is repaired, and future ones are repaired automatically
+
+- **Repaired 15:29 EST.** I opened a fresh GV tab in the background and closed the stuck one. The cron logged `Browser muted` on its next run, and cookie refresh is OK.
+- **Now automatic** (`feat/gv-tab-auto-repair`). If the GV page fails to answer for 3 consecutive cron runs (1 h), the cron repeats that tab swap, at most once per 6 h. The swap never activates a tab or opens a window, so nothing should appear over the kiosk.
+- **⚠ One new trigger that you might see.** If the fresh tab is stuck too, the cron restarts the bridge Chrome through the existing `gv-bridge-restart.service`. That is the same relaunch as a reboot or login, so the `gv-bridge-behind@rotaryphone` extension lowers the window behind the kiosk as usual. Expect it rarely; it is capped at once per 6 h. If the bridge window ever shows over the kiosk after one, tell us: the journal line to look for is `tab-repair: new tab stuck too, RESTARTING bridge Chrome`.
+- No BT, audio or WirePlumber changes.

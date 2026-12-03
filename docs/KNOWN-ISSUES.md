@@ -90,6 +90,36 @@ Not yet diagnosed.
   page with the kiosk in front; the cause is undiagnosed. See
   [SETUP-GVBridge.md](SETUP-GVBridge.md#rendering-a-covered-window-what-the-occlusion-flag-does-and-does-not-do).
 
+## The bridge Chrome's Google Voice page stopped running and nothing noticed (RESOLVED 2026-12-03)
+
+**Status:** Repaired by hand 2026-12-03 15:29 EST. Automatic detection and repair added on branch
+`feat/gv-tab-auto-repair`.
+
+**Symptom (was):** from about 2026-12-02 09:20 the bridge's `voice.google.com` tab stayed listed, and
+browser-level CDP (`Target.getTargetInfo`) answered. But its renderer answered no page-level command
+(`Runtime.evaluate`, `Page.getFrameTree`) for 30+ hours. It held 31 MB (11 MB resident, 20 MB swapped)
+and had used about 4 s of CPU in 4 days; the healthy replacement holds about 318 MB. Calls, SMS and cookies
+were unaffected, because `Network.getCookies` is served by the browser's network service, not the page.
+The only visible effect was the mute failing, which the unbounded mute script turned into the process leak
+above. Nothing else noticed, because `gv-bridge-watchdog` only checks that a bridge Chrome process exists.
+**Root cause:** not established. Memory Saver is not explicitly set in the bridge profile.
+**Repair:**
+1. `Target.createTarget` `voice.google.com` with `background: true`. The new tab got a new renderer and
+   loaded signed in.
+2. `Target.closeTarget` on the stuck page. Closing selects the new tab without raising the window;
+   `activateTarget` is never used.
+
+Cookie refresh and the mute both succeeded on the next run. ⚠ A new tab first answers
+`complete about:blank`, before navigating; the check must be on the URL, not on `readyState`.
+**Automation:** the mute step's exit codes are the detector: 3 = page listed but not answering, 4 = no GV
+page.
+- `refresh-gv-cookies.sh` counts consecutive strikes in `~/.local/state/gv-tab-repair/`.
+- After 3 strikes (one hour), and at most once per 6 h, it runs `gv-bridge-tab-repair.py`, which does the
+  repair above and verifies it.
+- If the new tab is stuck too, it restarts Chrome through the existing `gv-bridge-restart.service`.
+- If the new tab lands on Google sign-in, it does **not** restart; the session alarm owns sign-outs.
+- Journal tag `gv-cookie-refresh`, lines prefixed `tab-repair:`. Test: `deploy/tests/repro-gv-tab-repair.sh`.
+
 ## `mute-gv-browser.py` never exited, leaking a process every 20 minutes (RESOLVED 2026-12-03)
 
 **Status:** Fixed on branch `fix/mute-gv-browser-timeout`. Reported by Radio Console:

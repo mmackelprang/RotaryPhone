@@ -21,6 +21,16 @@ Every tab list also carries a voice.google.com SERVICE WORKER target listed BEFO
 page, whose ws URL leads nowhere useful: the script must filter to type "page" and
 never send it anything.
 
+Browser level (for gv-bridge-tab-repair.py): GET /json/version names a browser
+websocket that serves Target.createTarget (adds a NEW<n> page to the live tab list)
+and Target.closeTarget (removes it). --newtab decides how a created tab behaves:
+  good       Runtime.evaluate answers "complete about:blank" for the first
+             --blank-polls probes (a real new tab does exactly that before it has
+             navigated), then "complete https://voice.google.com/u/0/calls"
+  stuck      never answers
+  signedout  answers "complete https://accounts.google.com/..." (a signed-out session)
+  goodthenstuck  good until any tab is closed, then never answers again
+
 Every frame received is appended to --log as one JSON line, so the harness
 asserts on what the target RECEIVED, not on what the script says it did.
 """
@@ -36,6 +46,8 @@ from websockets.asyncio.server import serve
 ap = argparse.ArgumentParser()
 ap.add_argument("--mode", required=True,
                 choices=["reply", "events", "hang", "error", "exception", "flood", "silent", "notab"])
+ap.add_argument("--newtab", default="good", choices=["good", "stuck", "signedout", "goodthenstuck"])
+ap.add_argument("--blank-polls", type=int, default=1)
 ap.add_argument("--ports-file", required=True)
 ap.add_argument("--log", required=True)
 args = ap.parse_args()
@@ -46,11 +58,58 @@ def record(obj):
         f.write(json.dumps(obj) + "\n")
 
 
+TABS = []          # the live tab list /json serves; filled in main()
+WS_PORT = None
+STATE = {"created": 0, "closed": 0, "probes": {}}
+
+
+async def browser(ws, msg):
+    if msg["method"] == "Target.createTarget":
+        STATE["created"] += 1
+        tid = f"NEW{STATE['created']}"
+        TABS.append({"type": "page", "url": msg["params"]["url"], "id": tid,
+                     "webSocketDebuggerUrl": f"ws://127.0.0.1:{WS_PORT}/devtools/page/{tid}"})
+        await ws.send(json.dumps({"id": msg["id"], "result": {"targetId": tid}}))
+    elif msg["method"] == "Target.closeTarget":
+        tid = msg["params"]["targetId"]
+        TABS[:] = [t for t in TABS if t["id"] != tid]
+        STATE["closed"] += 1
+        await ws.send(json.dumps({"id": msg["id"], "result": {"success": True}}))
+    else:
+        await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32601, "message": "stub"}}))
+
+
+async def new_tab(ws, msg, tid):
+    n = STATE["probes"][tid] = STATE["probes"].get(tid, 0) + 1
+    mode = args.newtab
+    if mode == "goodthenstuck":
+        mode = "stuck" if STATE["closed"] else "good"
+    if mode == "stuck":
+        return
+    if mode == "signedout":
+        value = "complete https://accounts.google.com/v3/signin/identifier"
+    elif n <= args.blank_polls:
+        value = "complete about:blank"
+    else:
+        value = "complete https://voice.google.com/u/0/calls"
+    await ws.send(json.dumps({"id": msg["id"], "result": {"result": {"type": "string", "value": value}}}))
+
+
 async def target(ws):
     async for raw in ws:
         msg = json.loads(raw)
         msg["_path"] = ws.request.path
         record(msg)
+        tid = ws.request.path.rsplit("/", 1)[-1]
+        if ws.request.path.startswith("/devtools/browser/"):
+            await browser(ws, msg)
+            continue
+        if tid.startswith("NEW"):
+            await new_tab(ws, msg, tid)
+            continue
+        if tid != "GV":   # the decoy service worker and the unrelated page just answer
+            await ws.send(json.dumps({"id": msg["id"], "result": {"result": {"type": "string", "value": "ok"}}}))
+            continue
         if args.mode == "hang":
             continue
         if args.mode == "flood":
@@ -71,6 +130,7 @@ async def target(ws):
 
 
 async def main():
+    global WS_PORT
     silent_sock = None
     if args.mode == "silent":
         silent_sock = socket.socket()
@@ -82,20 +142,25 @@ async def main():
         server = await serve(target, "127.0.0.1", 0)
         ws_port = server.sockets[0].getsockname()[1]
 
+    WS_PORT = ws_port
     url = "about:blank" if args.mode == "notab" else "https://voice.google.com/u/0/calls"
-    tabs = [
-        {"type": "service_worker", "url": "https://voice.google.com/sw.js",
+    TABS.extend([
+        {"type": "service_worker", "url": "https://voice.google.com/sw.js", "id": "SW",
          "webSocketDebuggerUrl": f"ws://127.0.0.1:{ws_port}/devtools/page/SW"},
-        {"type": "page", "url": "https://example.com/",
+        {"type": "page", "url": "https://example.com/", "id": "OTHER",
          "webSocketDebuggerUrl": f"ws://127.0.0.1:{ws_port}/devtools/page/OTHER"},
-        {"type": "page", "url": url,
+        {"type": "page", "url": url, "id": "GV",
          "webSocketDebuggerUrl": f"ws://127.0.0.1:{ws_port}/devtools/page/GV"},
-    ]
+    ])
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps(tabs).encode()
-            self.send_response(200 if self.path == "/json" else 404)
+            if self.path == "/json/version":
+                body = json.dumps({"Browser": "Stub/1",
+                                   "webSocketDebuggerUrl": f"ws://127.0.0.1:{ws_port}/devtools/browser/B"}).encode()
+            else:
+                body = json.dumps(list(TABS)).encode()
+            self.send_response(200 if self.path in ("/json", "/json/version") else 404)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

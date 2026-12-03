@@ -4,6 +4,7 @@
 #
 #   deploy/refresh-gv-cookies.sh -> /opt/rotary-phone/refresh-gv-cookies.sh
 #   deploy/mute-gv-browser.py    -> /opt/rotary-phone/mute-gv-browser.py
+#   deploy/gv-bridge-tab-repair.py -> /opt/rotary-phone/gv-bridge-tab-repair.py
 #
 #   bash /opt/rotary-phone/deploy/install-gv-cookie-refresh.sh
 #
@@ -65,11 +66,13 @@ install_one() {
     log "installed ${dest}"
 }
 
-# Both present before either is touched: a new wrapper beside an old mute script
-# would still be bounded by `timeout`, but the pair is meant to move together.
-for f in refresh-gv-cookies.sh mute-gv-browser.py; do
+# All present before any is touched: the wrapper calls the other two by path, and
+# they are meant to move together. The wrapper goes LAST, so it never runs beside
+# helpers older than the ones it expects.
+for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py; do
     [ -f "${DEPLOY_DIR}/${f}" ] || fail "missing ${DEPLOY_DIR}/${f}: the deploy did not ship it. Nothing installed."
 done
 
 install_one mute-gv-browser.py
+install_one gv-bridge-tab-repair.py
 install_one refresh-gv-cookies.sh
