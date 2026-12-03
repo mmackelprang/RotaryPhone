@@ -79,11 +79,11 @@ asyncio.run(mute())
 EOF
 timeout 3 python3 "$WORK/pre-fix.py"; rc=$?
 check "N  pre-fix script still blocked when killed (timeout exit)" 124 "$rc"
-check "N  ...and the tab did receive its request" 1 "$(received_evaluates)"
+check "N  ...and the GV page did receive its request" 1 "$(grep -c '"_path": "/devtools/page/GV"' "$STUB_LOG")"
 
 echo "== A: hang — fixed script gives up"
 start_stub hang; run_mute
-check    "A  exit 1" 1 "$RC"
+check    "A  exit 3 (unresponsive)" 3 "$RC"
 check_le "A  bounded" 3 "$ELAPSED"
 check    "A  the request was sent" 1 "$(received_evaluates)"
 case "$ERR" in *TimeoutError*) r=named ;; *) r="$ERR" ;; esac
@@ -102,36 +102,36 @@ check "C  exit 0 (events skipped, id 1 found)" 0 "$RC"
 
 echo "== D: CDP error reply"
 start_stub error; run_mute
-check "D  exit 1" 1 "$RC"
+check "D  exit 1 (an answer, not a stuck page)" 1 "$RC"
 
 echo "== D2: the page threw (exceptionDetails)"
 start_stub exception; run_mute
-check "D2 exit 1" 1 "$RC"
+check "D2 exit 1 (an answer, not a stuck page)" 1 "$RC"
 case "$ERR" in *exceptionDetails*) r=named ;; *) r="$ERR" ;; esac
 check "D2 stderr carries the page's exception" named "$r"
 
 echo "== A2: events forever, never a reply — only the OVERALL bound ends it"
 start_stub flood; run_mute
-check    "A2 exit 1" 1 "$RC"
+check    "A2 exit 3 (unresponsive)" 3 "$RC"
 check_le "A2 bounded by TOTAL" 5 "$ELAPSED"
 case "$ERR" in *"gave up after 3s overall"*) r=named ;; *) r="$ERR" ;; esac
 check    "A2 stderr says the overall bound fired" named "$r"
 
 echo "== E: handshake never completes"
 start_stub silent; run_mute
-check    "E  exit 1" 1 "$RC"
+check    "E  exit 3 (unresponsive)" 3 "$RC"
 check_le "E  bounded" 3 "$ELAPSED"
 
 echo "== F: no GV tab"
 start_stub notab; run_mute
-check "F  exit 1" 1 "$RC"
+check "F  exit 4 (no GV page)" 4 "$RC"
 check "F  nothing sent" 0 "$(received_evaluates)"
 
 echo "== G: CDP down"
 stop_stub
 DEAD_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 CDP_URL="http://127.0.0.1:${DEAD_PORT}"; run_mute
-check    "G  exit 1" 1 "$RC"
+check    "G  exit 1 (Chrome down is not a stuck page)" 1 "$RC"
 check_le "G  bounded" 2 "$ELAPSED"
 
 # ---- the page script must survive running twice in one page load ----
@@ -185,7 +185,7 @@ chmod +x "$WORK/bin/logger"
 run_refresh() { # run_refresh MUTE_SCRIPT -> RC, ELAPSED, LOGGED
     : > "$WORK/logger.txt"
     local t0=$SECONDS
-    PATH="$WORK/bin:$PATH" GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" \
+    PATH="$WORK/bin:$PATH" GV_TAB_REPAIR_STATE_DIR="$WORK/state" GV_TAB_REPAIR_STRIKES=99 GV_RELOGIN_LOCK_FILE="$WORK/relogin.lock" GV_TAB_REPAIR_SCRIPT=/nonexistent GV_BRIDGE_RESTART_CMD=false GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" \
         GV_REFRESH_CURL_MAX=2 MUTE_GV_HARD_LIMIT=1 MUTE_GV_SCRIPT="$1" MUTE_GV_CDP_URL="$CDP_URL" \
         timeout 15 bash "$REFRESH"; RC=$?
     ELAPSED=$((SECONDS - t0)); LOGGED="$(cat "$WORK/logger.txt")"
@@ -204,7 +204,7 @@ check    "H  logs the refresh failure with curl's exit" yes "$r"
 
 echo "== I: wrapper does not claim a mute that failed"
 start_stub notab; run_refresh "$MUTE"
-case "$LOGGED" in *"Browser muted"*) r=claimed ;; *"Browser mute FAILED (exit 1)"*) r=honest ;; *) r="$LOGGED" ;; esac
+case "$LOGGED" in *"Browser muted"*) r=claimed ;; *"Browser mute FAILED (exit 4)"*) r=honest ;; *) r="$LOGGED" ;; esac
 check "I  logs FAILED, not 'Browser muted'" honest "$r"
 
 echo "== J: wrapper logs a real mute"
@@ -216,10 +216,10 @@ stop_stub
 # ---- install-gv-cookie-refresh.sh + check-installed-drift.sh --group cookies ----
 echo "== K: installer and drift group"
 OPT="$WORK/opt"; mkdir -p "$OPT/deploy"
-for f in refresh-gv-cookies.sh mute-gv-browser.py install-gv-cookie-refresh.sh check-installed-drift.sh; do
+for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py install-gv-cookie-refresh.sh check-installed-drift.sh; do
     cp "$DEPLOY/$f" "$OPT/deploy/"
 done
-( cd "$DEPLOY" && sha256sum refresh-gv-cookies.sh mute-gv-browser.py ) > "$OPT/deploy/.shipped-manifest.sha256"
+( cd "$DEPLOY" && sha256sum refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py ) > "$OPT/deploy/.shipped-manifest.sha256"
 printf 'old\n' > "$OPT/refresh-gv-cookies.sh"   # a pre-existing box-only copy
 
 bash "$OPT/deploy/check-installed-drift.sh" --group cookies --ship-dir "$OPT/deploy" >/dev/null

@@ -22,7 +22,12 @@ the one refresh-gv-cookies.sh adds with `timeout`; this file's bounds exist so t
 script normally exits on its own and says why.
 
 Exit 0 = at least one GV tab acknowledged the mute.
-Exit 1 = no GV tab, CDP unreachable, an error, or a timeout. The reason goes to stderr.
+Exit 3 = a GV page is listed but did not answer in time (the 2026-12-02 frozen page).
+Exit 4 = Chrome answers but lists no voice.google.com page.
+Exit 1 = anything else: CDP unreachable (Chrome down is the watchdog's job), or the
+         page answered with an error.
+The reason goes to stderr. refresh-gv-cookies.sh counts consecutive 3s and 4s and,
+past a threshold, runs gv-bridge-tab-repair.py; the codes are that contract.
 (The original swallowed every exception and exited 0, so "Browser muted" was logged
 even when nothing was muted.)
 
@@ -38,6 +43,7 @@ import json
 import os
 import sys
 import urllib.request
+from urllib.parse import urlparse
 
 import websockets
 
@@ -76,17 +82,21 @@ async def mute_tab(ws_url):
                 return
 
 
-async def mute_all(targets):
-    muted = 0
+EXIT_UNRESPONSIVE = 3
+EXIT_NO_PAGE = 4
+
+
+async def mute_all(targets, timeouts, muted):
     for t in targets:
         try:
             await mute_tab(t["webSocketDebuggerUrl"])
-            muted += 1
+            muted.append(t)
         except Exception as e:  # one bad tab must not stop the others
+            if isinstance(e, (asyncio.TimeoutError, TimeoutError)):  # distinct classes before 3.11
+                timeouts.append(t)
             print(f"mute-gv-browser: {t.get('type')} {t.get('url', '')[:80]} "
                   f"({t['webSocketDebuggerUrl'].rsplit('/', 1)[-1]}): {type(e).__name__}: {e}",
                   file=sys.stderr)
-    return muted
 
 
 def main():
@@ -100,19 +110,25 @@ def main():
 
     # Pages only: a voice.google.com service worker or iframe target can also be listed,
     # may never answer Runtime.evaluate, and would spend the budget ahead of the page.
+    # Parsed host, not a substring: a sign-in URL whose ?continue= names voice.google.com
+    # is not a GV page.
     targets = [t for t in tabs
-               if t.get("type") == "page" and "voice.google.com" in t.get("url", "")
+               if t.get("type") == "page" and urlparse(t.get("url", "")).hostname == "voice.google.com"
                and t.get("webSocketDebuggerUrl")]
     if not targets:
         print("mute-gv-browser: no voice.google.com page with a debugger URL", file=sys.stderr)
-        return 1
+        return EXIT_NO_PAGE
 
+    timeouts, muted = [], []
     try:
-        muted = asyncio.run(asyncio.wait_for(mute_all(targets), TOTAL))
+        asyncio.run(asyncio.wait_for(mute_all(targets, timeouts, muted), TOTAL))
     except asyncio.TimeoutError:
         print(f"mute-gv-browser: gave up after {TOTAL:g}s overall", file=sys.stderr)
-        return 1
-    return 0 if muted else 1
+        # A page that WAS muted before the cap fired is a working GV page: not a strike.
+        return 0 if muted else EXIT_UNRESPONSIVE
+    if muted:
+        return 0
+    return EXIT_UNRESPONSIVE if timeouts else 1
 
 
 if __name__ == "__main__":

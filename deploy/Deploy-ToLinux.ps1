@@ -486,7 +486,8 @@ if ($rsyncAvailable) {
   # and NOT fixed here because it is out of the auto-relogin arc's scope
   # (docs/archive/gv-auth/gv-auto-relogin.md §0.2, Q7):
   #   /opt/rotary-phone/refresh-gv-cookies.sh   <- the load-bearing */20 cookie cron. Since
-  #   /opt/rotary-phone/mute-gv-browser.py         2026-12-03 both are in deploy/ and are
+  #   /opt/rotary-phone/mute-gv-browser.py         2026-12-03 these and
+  #   /opt/rotary-phone/gv-bridge-tab-repair.py    are in deploy/ and are
   #                                                re-installed by install-gv-cookie-refresh.sh
   #                                                AFTER this sync. They are ALSO excluded below
   #                                                (anchored, top level only) so the cron never
@@ -502,6 +503,7 @@ if ($rsyncAvailable) {
     --exclude 'gv-account.conf' `
     --exclude '/refresh-gv-cookies.sh' `
     --exclude '/mute-gv-browser.py' `
+    --exclude '/gv-bridge-tab-repair.py' `
     --exclude 'data/' `
     --exclude 'logs/' `
     -e ssh `
