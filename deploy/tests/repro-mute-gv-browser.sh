@@ -185,7 +185,7 @@ chmod +x "$WORK/bin/logger"
 run_refresh() { # run_refresh MUTE_SCRIPT -> RC, ELAPSED, LOGGED
     : > "$WORK/logger.txt"
     local t0=$SECONDS
-    PATH="$WORK/bin:$PATH" GV_TAB_REPAIR_STATE_DIR="$WORK/state" GV_TAB_REPAIR_SCRIPT=/nonexistent GV_BRIDGE_RESTART_CMD=false GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" \
+    PATH="$WORK/bin:$PATH" GV_TAB_REPAIR_STATE_DIR="$WORK/state" GV_TAB_REPAIR_STRIKES=99 GV_RELOGIN_LOCK_FILE="$WORK/relogin.lock" GV_TAB_REPAIR_SCRIPT=/nonexistent GV_BRIDGE_RESTART_CMD=false GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" \
         GV_REFRESH_CURL_MAX=2 MUTE_GV_HARD_LIMIT=1 MUTE_GV_SCRIPT="$1" MUTE_GV_CDP_URL="$CDP_URL" \
         timeout 15 bash "$REFRESH"; RC=$?
     ELAPSED=$((SECONDS - t0)); LOGGED="$(cat "$WORK/logger.txt")"

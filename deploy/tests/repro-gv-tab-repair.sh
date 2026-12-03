@@ -45,6 +45,10 @@ gv_pages() { # ids of the voice.google.com pages the stub lists now
 print(" ".join(t["id"] for t in json.load(urllib.request.urlopen(sys.argv[1]+"/json")) if t["type"]=="page" and "voice.google.com" in t["url"]))' "$CDP_URL"
 }
 sent() { grep -c "\"method\": \"$1\"" "$STUB_LOG" || true; }
+closed() { python3 -c 'import json,sys
+print(" ".join(json.loads(l)["params"]["targetId"] for l in open(sys.argv[1]) if "\"Target.closeTarget\"" in l))' "$STUB_LOG"; }
+all_ids() { python3 -c 'import json,sys,urllib.request
+print(" ".join(t["id"] for t in json.load(urllib.request.urlopen(sys.argv[1]+"/json"))))' "$CDP_URL"; }
 probes_to() { grep -c "\"_path\": \"/devtools/page/$1\".*Runtime.evaluate\|Runtime.evaluate.*\"_path\": \"/devtools/page/$1\"" "$STUB_LOG" || true; }
 
 export GV_TAB_REPAIR_STEP=1 GV_TAB_REPAIR_POLL_SECS=0.2 GV_TAB_REPAIR_LOAD_SECS=2
@@ -57,6 +61,8 @@ check "R1 exit 0" 0 "$RC"
 check "R1 only the new tab is listed" NEW1 "$(gv_pages)"
 check "R1 opened in the BACKGROUND" 1 "$(grep -c '"background": true' "$STUB_LOG")"
 check "R1 never activated a tab (would raise the window over the kiosk)" 0 "$(sent Target.activateTarget)"
+check "R1 closed only the stuck GV page (never the decoy worker or the other site)" GV "$(closed)"
+check "R1 the unrelated page and the worker are still listed" "SW OTHER NEW1" "$(all_ids)"
 
 echo "== R2: the about:blank race — must keep polling until the URL is GV"
 start_stub hang --newtab good --blank-polls 3; run_repair
@@ -67,18 +73,40 @@ check "R2 probed past the three about:blank answers (3 blank + 1 GV + 1 post-swa
 
 echo "== R3: the new tab is stuck too — closed, old page kept, exit 3"
 start_stub hang --newtab stuck; run_repair
-check "R3 exit 3" 3 "$RC"
+check "R3 exit 3 (the only restart code)" 3 "$RC"
 check "R3 old GV page kept, new one closed" GV "$(gv_pages)"
+check "R3 the close went to the new tab only" NEW1 "$(closed)"
+check "R3 stderr says never answered" yes "$(has 'never answered' "$ERR")"
 
 echo "== R4: the new tab lands on sign-in — closed, old page kept, exit 4"
 start_stub hang --newtab signedout; run_repair
 check "R4 exit 4" 4 "$RC"
 check "R4 old GV page kept" GV "$(gv_pages)"
-check "R4 stderr says sign-in" yes "$(has sign-in "$ERR")"
+check "R4 stderr says signed-out" yes "$(has signed-out "$ERR")"
+
+# PR #112 review B1: each of these answered from a non-GV page and was classed "stuck"
+# (exit 3 = restart Chrome) by the first version.
+echo "== R4b: workspace Voice landing (the real signed-out redirect) — exit 4, not a restart"
+start_stub hang --newtab workspace; run_repair
+check "R4b exit 4" 4 "$RC"
+check "R4b old GV page kept, new tab closed" GV "$(gv_pages)"
+for m in neterror blank cdperror; do
+    echo "== R4-$m: the new tab answered, but not from GV — exit 5, not a restart"
+    start_stub hang --newtab "$m"; run_repair
+    check "R4-$m exit 5" 5 "$RC"
+    check "R4-$m old GV page kept, new tab closed (no second GV page left behind)" "GV NEW1" "$(gv_pages) $(closed)"
+done
 
 echo "== R5: the new tab stops answering after the swap — exit 3, not a false REPAIRED"
 start_stub hang --newtab goodthenstuck; run_repair
 check "R5 exit 3" 3 "$RC"
+check "R5 the old page was already closed; the new one is kept for the restart" NEW1 "$(gv_pages)"
+check "R5 tried the post-swap verify more than once" yes "$([ "$(probes_to NEW1)" -ge 4 ] && echo yes || echo "no: $(probes_to NEW1)")"
+
+echo "== R7: closing the old page fails — the diagnosis still stands"
+start_stub hang --newtab good --close-fails; run_repair
+check "R7 exit 0 (the new tab is verified; a vanished old target is not a failure)" 0 "$RC"
+check "R7 stderr records the failed close" yes "$(has 'could not close old page' "$ERR")"
 
 echo "== R6: Chrome down — exit 1"
 stop_stub
@@ -103,7 +131,8 @@ tick() { # tick MUTE_RC [REPAIR_RC]
       MUTE_GV_SCRIPT="$WORK/fake-mute.py" FAKE_MUTE_RC="$1" \
       GV_TAB_REPAIR_SCRIPT="$WORK/fake-repair.py" FAKE_REPAIR_RC="${2:-0}" CALLS="$WORK/calls" \
       GV_TAB_REPAIR_STATE_DIR="$STATE" GV_BRIDGE_RESTART_CMD="echo restart >> '$WORK/calls'" \
-      GV_TAB_REPAIR_COOLDOWN="${COOLDOWN:-21600}" \
+      GV_TAB_REPAIR_COOLDOWN="${COOLDOWN:-21600}" GV_TAB_REPAIR_MIN_GAP="${MIN_GAP:-0}" \
+      GV_RELOGIN_LOCK_FILE="$WORK/relogin.lock" \
       timeout 30 bash "$REFRESH"; TICK_RC=$?
     JOURNAL="$(cat "$WORK/journal")"
 }
@@ -161,14 +190,68 @@ tick 3; tick 3; tick 3 4
 check "W7 repair only, no restart" repair "$(calls)"
 check "W7 journal says SIGNED OUT" yes "$(has 'SIGNED OUT' "$JOURNAL")"
 
+echo "== W7b: unexpected page (repair 5) -> NO restart"
+reset
+tick 3; tick 3; tick 3 5
+check "W7b repair only, no restart" repair "$(calls)"
+check "W7b journal says not restarting" yes "$(has 'not restarting (renderers work)' "$JOURNAL")"
+
 echo "== W8: lock held by another run -> skipped, nothing counted"
 reset; mkdir -p "$STATE"
-( exec 8>>"$STATE/lock"; flock 8; sleep 5 ) & HOLDER=$!
-sleep 0.5
+# Held in THIS shell and released explicitly: a backgrounded `flock; sleep` holder leaves
+# the sleep holding the lock after `kill` (it inherits the fd), which bled into later cases.
+exec 6>>"$STATE/lock"; flock 6
 tick 3; tick 3; tick 3
-kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+exec 6>&-
 check "W8 no repair while locked" "" "$(calls)"
 check "W8 journal says skipped" yes "$(has 'holds the lock' "$JOURNAL")"
+
+echo "== W9: gv-auto-relogin holds its lock -> no repair under it, no cooldown spent; repairs once it is free"
+reset
+exec 6>>"$WORK/relogin.lock"; flock 6
+tick 3; tick 3; tick 3
+check "W9 no repair while relogin runs" "" "$(calls)"
+check "W9 journal names relogin" yes "$(has 'gv-auto-relogin is running' "$JOURNAL")"
+check "W9 cooldown not stamped" no "$([ -e "$STATE/last-repair" ] && echo yes || echo no)"
+exec 6>&-
+tick 3
+check "W9 repairs on the first tick after relogin finishes" repair "$(calls)"
+
+echo "== W10: strikes closer together than MIN_GAP count once (cron + service in one tick)"
+reset
+MIN_GAP=600 tick 3; MIN_GAP=600 tick 3; MIN_GAP=600 tick 3
+check "W10 three runs in one window = one strike" 1 "$(cat "$STATE/strikes")"
+check "W10 no repair" "" "$(calls)"
+
+echo "== W11: corrupt and odd state files"
+reset; mkdir -p "$STATE"; echo 08 > "$STATE/strikes"; tick 3
+check "W11 '08' is eight, not an arithmetic error: repairs" repair "$(calls)"
+reset; mkdir -p "$STATE"; echo 2 > "$STATE/strikes"; echo 09 > "$STATE/last-repair"; tick 3
+check "W11 last-repair '09' is an old stamp, not a silent skip" repair "$(calls)"
+reset; mkdir -p "$STATE"; echo 2 > "$STATE/strikes"; echo $(( $(date +%s) + 86400 )) > "$STATE/last-repair"; tick 3
+check "W11 a stamp in the future (clock jump) counts as expired" repair "$(calls)"
+reset; mkdir -p "$STATE"; echo garbage > "$STATE/strikes"; tick 3
+check "W11 garbage strikes read as 0" 1 "$(cat "$STATE/strikes")"
+reset; mkdir -p "$STATE"; echo 99999999999999999999999 > "$STATE/strikes"; tick 3
+check "W11 an overlong number reads as 0, not a wrapped one" 1 "$(cat "$STATE/strikes")"
+
+echo "== W12: the DEFAULT restart path: systemctl --user with cron's missing XDG_RUNTIME_DIR filled in"
+reset; mkdir -p "$STATE"; echo 2 > "$STATE/strikes"
+mkdir -p "$WORK/sysbin"
+cat > "$WORK/sysbin/systemctl" <<EOF
+#!/bin/sh
+echo "XDG=\${XDG_RUNTIME_DIR:-unset} \$*" >> "$WORK/systemctl.calls"
+EOF
+chmod +x "$WORK/sysbin/systemctl"
+: > "$WORK/journal"
+env -u XDG_RUNTIME_DIR -u GV_BRIDGE_RESTART_CMD PATH="$WORK/sysbin:$WORK/bin:$PATH" \
+  GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" GV_REFRESH_CURL_MAX=1 \
+  MUTE_GV_SCRIPT="$WORK/fake-mute.py" FAKE_MUTE_RC=3 \
+  GV_TAB_REPAIR_SCRIPT="$WORK/fake-repair.py" FAKE_REPAIR_RC=3 CALLS="$WORK/calls" \
+  GV_TAB_REPAIR_STATE_DIR="$STATE" GV_TAB_REPAIR_MIN_GAP=0 GV_RELOGIN_LOCK_FILE="$WORK/relogin.lock" \
+  timeout 30 bash "$REFRESH"
+check "W12 systemctl called with the user's runtime dir" "XDG=/run/user/$(id -u) --user start --no-block gv-bridge-restart.service" "$(cat "$WORK/systemctl.calls" 2>/dev/null)"
+check "W12 journal says restart requested" yes "$(has 'bridge restart requested' "$(cat "$WORK/journal")")"
 
 echo "== E2E: real mute + real repair against a stuck page, then the next tick mutes"
 reset
@@ -178,6 +261,7 @@ e2e() {
     PATH="$WORK/bin:$PATH" GV_COOKIE_REFRESH_URL="http://127.0.0.1:${DEAD_PORT}/x" GV_REFRESH_CURL_MAX=1 \
       MUTE_GV_CDP_URL="$CDP_URL" GV_TAB_REPAIR_CDP_URL="$CDP_URL" GV_TAB_REPAIR_STRIKES=1 \
       GV_TAB_REPAIR_STATE_DIR="$STATE" GV_BRIDGE_RESTART_CMD="echo restart >> '$WORK/calls'" \
+      GV_TAB_REPAIR_MIN_GAP=0 GV_RELOGIN_LOCK_FILE="$WORK/relogin.lock" \
       timeout 40 bash "$REFRESH"
     JOURNAL="$(cat "$WORK/journal")"
 }

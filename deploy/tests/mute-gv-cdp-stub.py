@@ -29,7 +29,14 @@ and Target.closeTarget (removes it). --newtab decides how a created tab behaves:
              navigated), then "complete https://voice.google.com/u/0/calls"
   stuck      never answers
   signedout  answers "complete https://accounts.google.com/..." (a signed-out session)
+  workspace  answers "complete https://workspace.google.com/products/voice/" (where a
+             signed-out voice.google.com URL is really redirected)
+  neterror   answers "complete chrome-error://chromewebdata/" (box offline, DNS)
+  blank      answers "complete about:blank" forever (never navigates)
+  cdperror   answers every probe with a CDP error (renderer alive, command refused)
   goodthenstuck  good until any tab is closed, then never answers again
+--close-fails makes Target.closeTarget of the original GV page return a CDP error
+("No target with given id"), as when a target vanishes between /json and the close.
 
 Every frame received is appended to --log as one JSON line, so the harness
 asserts on what the target RECEIVED, not on what the script says it did.
@@ -46,7 +53,8 @@ from websockets.asyncio.server import serve
 ap = argparse.ArgumentParser()
 ap.add_argument("--mode", required=True,
                 choices=["reply", "events", "hang", "error", "exception", "flood", "silent", "notab"])
-ap.add_argument("--newtab", default="good", choices=["good", "stuck", "signedout", "goodthenstuck"])
+ap.add_argument("--newtab", default="good", choices=["good", "stuck", "signedout", "workspace", "neterror", "blank", "cdperror", "goodthenstuck"])
+ap.add_argument("--close-fails", action="store_true")
 ap.add_argument("--blank-polls", type=int, default=1)
 ap.add_argument("--ports-file", required=True)
 ap.add_argument("--log", required=True)
@@ -72,6 +80,9 @@ async def browser(ws, msg):
         await ws.send(json.dumps({"id": msg["id"], "result": {"targetId": tid}}))
     elif msg["method"] == "Target.closeTarget":
         tid = msg["params"]["targetId"]
+        if args.close_fails and tid == "GV":
+            await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32602, "message": "No target with given id found"}}))
+            return
         TABS[:] = [t for t in TABS if t["id"] != tid]
         STATE["closed"] += 1
         await ws.send(json.dumps({"id": msg["id"], "result": {"success": True}}))
@@ -86,8 +97,17 @@ async def new_tab(ws, msg, tid):
         mode = "stuck" if STATE["closed"] else "good"
     if mode == "stuck":
         return
+    if mode == "cdperror":
+        await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "stub refuses"}}))
+        return
     if mode == "signedout":
         value = "complete https://accounts.google.com/v3/signin/identifier"
+    elif mode == "workspace":
+        value = "complete https://workspace.google.com/products/voice/"
+    elif mode == "neterror":
+        value = "complete chrome-error://chromewebdata/"
+    elif mode == "blank":
+        value = "complete about:blank"
     elif n <= args.blank_polls:
         value = "complete about:blank"
     else:

@@ -43,6 +43,7 @@ import json
 import os
 import sys
 import urllib.request
+from urllib.parse import urlparse
 
 import websockets
 
@@ -85,19 +86,17 @@ EXIT_UNRESPONSIVE = 3
 EXIT_NO_PAGE = 4
 
 
-async def mute_all(targets, timeouts):
-    muted = 0
+async def mute_all(targets, timeouts, muted):
     for t in targets:
         try:
             await mute_tab(t["webSocketDebuggerUrl"])
-            muted += 1
+            muted.append(t)
         except Exception as e:  # one bad tab must not stop the others
             if isinstance(e, (asyncio.TimeoutError, TimeoutError)):  # distinct classes before 3.11
                 timeouts.append(t)
             print(f"mute-gv-browser: {t.get('type')} {t.get('url', '')[:80]} "
                   f"({t['webSocketDebuggerUrl'].rsplit('/', 1)[-1]}): {type(e).__name__}: {e}",
                   file=sys.stderr)
-    return muted
 
 
 def main():
@@ -111,19 +110,22 @@ def main():
 
     # Pages only: a voice.google.com service worker or iframe target can also be listed,
     # may never answer Runtime.evaluate, and would spend the budget ahead of the page.
+    # Parsed host, not a substring: a sign-in URL whose ?continue= names voice.google.com
+    # is not a GV page.
     targets = [t for t in tabs
-               if t.get("type") == "page" and "voice.google.com" in t.get("url", "")
+               if t.get("type") == "page" and urlparse(t.get("url", "")).hostname == "voice.google.com"
                and t.get("webSocketDebuggerUrl")]
     if not targets:
         print("mute-gv-browser: no voice.google.com page with a debugger URL", file=sys.stderr)
         return EXIT_NO_PAGE
 
-    timeouts = []
+    timeouts, muted = [], []
     try:
-        muted = asyncio.run(asyncio.wait_for(mute_all(targets, timeouts), TOTAL))
+        asyncio.run(asyncio.wait_for(mute_all(targets, timeouts, muted), TOTAL))
     except asyncio.TimeoutError:
         print(f"mute-gv-browser: gave up after {TOTAL:g}s overall", file=sys.stderr)
-        return EXIT_UNRESPONSIVE
+        # A page that WAS muted before the cap fired is a working GV page: not a strike.
+        return 0 if muted else EXIT_UNRESPONSIVE
     if muted:
         return 0
     return EXIT_UNRESPONSIVE if timeouts else 1

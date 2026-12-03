@@ -116,8 +116,17 @@ page.
 - `refresh-gv-cookies.sh` counts consecutive strikes in `~/.local/state/gv-tab-repair/`.
 - After 3 strikes (one hour), and at most once per 6 h, it runs `gv-bridge-tab-repair.py`, which does the
   repair above and verifies it.
-- If the new tab is stuck too, it restarts Chrome through the existing `gv-bridge-restart.service`.
-- If the new tab lands on Google sign-in, it does **not** restart; the session alarm owns sign-outs.
+- Strikes less than 10 minutes apart count once, so the cron and `rotary-phone-cookies.service` firing in
+  the same tick cannot reach 3 early.
+- It takes gv-auto-relogin's lock without waiting, and skips if a relogin holds it. Relogin drives the one
+  GV or sign-in page and trips its breaker permanently if a second page appears.
+- It restarts Chrome (via the existing `gv-bridge-restart.service`) **only** if the new tab never answered
+  a single probe. That means renderers are not starting at all, which is a browser-wide fault.
+- If the new tab answers from a signed-out page (`accounts.google.com`, or the
+  `workspace.google.com/products/voice` landing page a signed-out GV URL redirects to), or from anywhere else
+  (offline, Google's `/sorry`), it does **not** restart: a restart cannot fix those. The first version of
+  this PR restarted on all of them; review caught it.
+- On every failure the new tab is closed again, so two GV pages are never left behind.
 - Journal tag `gv-cookie-refresh`, lines prefixed `tab-repair:`. Test: `deploy/tests/repro-gv-tab-repair.sh`.
 
 ## `mute-gv-browser.py` never exited, leaking a process every 20 minutes (RESOLVED 2026-12-03)

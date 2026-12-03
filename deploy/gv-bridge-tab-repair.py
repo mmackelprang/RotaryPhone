@@ -13,20 +13,32 @@ because the watchdog only checks that a Chrome process exists. Repaired by hand 
 signed in, and the stuck tab was closed (docs/KNOWN-ISSUES.md).
 
 WHAT IT DOES, in this order (opening first, so the cookie extractor never finds no tab):
-  1. Target.createTarget voice.google.com, background:true. Never activateTarget:
-     closing the old tab is what selects the new one, and nothing raises the window
-     over Radio Console's kiosk.
-  2. Poll the new tab until location is voice.google.com AND readyState is complete.
+  1. Target.createTarget voice.google.com, background:true. Never activateTarget, so
+     nothing raises the bridge window over Radio Console's kiosk. (Which tab Chrome
+     selects after the old one closes is Chrome's tab-strip policy; either way the
+     window is not raised. Nothing here depends on the new tab being the active one.)
+  2. Poll the new tab's LIVE location until it is voice.google.com AND complete.
      ⚠ A new tab answers "complete about:blank" before it has navigated at all; the
      hand repair's first check accepted exactly that. The URL is the check.
   3. Close every OTHER voice.google.com page, then confirm the new one still answers.
+  On every failing path the new tab is closed again (finally), so a failed repair never
+  leaves two GV pages for gv-auto-relogin to trip over.
 
-Exit 0 = replaced and verified.
-Exit 3 = the new tab did not come up either; it was closed, old pages untouched.
-         The caller restarts Chrome (the renderer problem is browser-wide).
-Exit 4 = the new tab landed on a Google sign-in page; it was closed, old pages
-         untouched. A restart cannot fix a sign-out; the session alarm owns that.
-Exit 1 = CDP unreachable or any other error.
+EXIT CODES, and why only ONE of them may lead to a Chrome restart:
+  0  replaced and verified.
+  3  the new tab NEVER ANSWERED a single probe (or the swapped-in tab stopped answering
+     after the old pages were closed). That means renderers are not starting, which is
+     browser-wide, so the caller restarts Chrome. Old pages untouched in the first case.
+  4  the new tab answered from a SIGNED-OUT page: accounts.google.com, or the Workspace
+     Voice landing page a signed-out voice.google.com URL is redirected to (the same
+     parsed-host rule as GVApiAdapter.IsSignedOutPage and gv-auto-relogin.sh tier 2).
+     A restart cannot fix a sign-out, and would kill an auto-relogin in flight.
+  5  the new tab answered, but from somewhere else: never left about:blank, a
+     chrome-error page (box offline, DNS), Google's /sorry page, or a CDP error reply.
+     The renderer works, so a restart would not help either. Logged, nothing restarted.
+  1  CDP unreachable, or any other error.
+(PR #112 review B1: the first version returned 3, and so restarted Chrome every 6 h, for
+any page that was not voice.google.com, a signed-out session included.)
 
 Env overrides (deploy/tests/repro-gv-tab-repair.sh):
   GV_TAB_REPAIR_CDP_URL   default http://localhost:9224
@@ -34,6 +46,7 @@ Env overrides (deploy/tests/repro-gv-tab-repair.sh):
   GV_TAB_REPAIR_LOAD_SECS default 45   (how long the new tab gets to load)
   GV_TAB_REPAIR_POLL_SECS default 2
   GV_TAB_REPAIR_STEP      default 5    (per network step)
+  GV_TAB_REPAIR_VERIFY_TRIES default 3 (post-swap probes, POLL apart)
 """
 import asyncio
 import json
@@ -50,7 +63,11 @@ GV_URL = os.environ.get("GV_TAB_REPAIR_GV_URL", "https://voice.google.com/u/0/ca
 LOAD = float(os.environ.get("GV_TAB_REPAIR_LOAD_SECS", "45"))
 POLL = float(os.environ.get("GV_TAB_REPAIR_POLL_SECS", "2"))
 STEP = float(os.environ.get("GV_TAB_REPAIR_STEP", "5"))
+VERIFY_TRIES = int(os.environ.get("GV_TAB_REPAIR_VERIFY_TRIES", "3"))
 PROBE = "document.readyState+' '+location.href"
+
+EXIT_OK, EXIT_ERROR, EXIT_STUCK, EXIT_SIGNED_OUT, EXIT_UNEXPECTED = 0, 1, 3, 4, 5
+BROWSER_WS = None   # set in main(); its host:port is where Chrome serves page sockets
 
 
 def log(msg):
@@ -60,9 +77,6 @@ def log(msg):
 def get_json(path):
     with urllib.request.urlopen(CDP_URL + path, timeout=STEP) as r:
         return json.loads(r.read())
-
-
-BROWSER_WS = None   # set in main(); its host:port is where Chrome serves page sockets
 
 
 def page_ws(target_id):
@@ -82,71 +96,111 @@ async def call(ws_url, method, params=None):
 
 
 async def probe(target_id):
-    """'complete https://...' from the page, or None if it does not answer."""
+    """(answered, value). answered is False only when the page gave NO answer at all
+    (timeout, connection refused); a CDP error or a JS exception IS an answer."""
     try:
         r = await call(page_ws(target_id), "Runtime.evaluate",
                        {"expression": PROBE, "returnByValue": True})
-        return r.get("result", {}).get("value")
+    except RuntimeError as e:          # CDP error reply: the renderer is alive
+        return True, f"error {e}"
     except Exception:
+        return False, None
+    if "exceptionDetails" in r:
+        return True, "exception"
+    return True, r.get("result", {}).get("value")
+
+
+def split(value):
+    """'complete https://host/path' -> (host, path), or None if not loaded."""
+    if not isinstance(value, str) or not value.startswith("complete "):
         return None
+    u = urlparse(value.split(" ", 1)[1])
+    return (u.hostname or "").lower(), u.path or "/"
 
 
 def is_gv(value):
-    if not value or not value.startswith("complete "):
+    hp = split(value)
+    return hp is not None and hp[0] == "voice.google.com"
+
+
+def is_signed_out(value):
+    hp = split(value)
+    if hp is None:
         return False
-    return urlparse(value.split(" ", 1)[1]).netloc == "voice.google.com"
+    host, path = hp
+    return host == "accounts.google.com" or (
+        host == "workspace.google.com" and path.lower().startswith("/products/voice"))
 
 
-def is_signin(value):
-    return bool(value) and "accounts.google.com" in value
+def is_gv_page(t):
+    try:
+        return t.get("type") == "page" and urlparse(t.get("url", "")).hostname == "voice.google.com"
+    except ValueError:
+        return False
 
 
-def gv_pages():
-    return [t["id"] for t in get_json("/json")
-            if t.get("type") == "page" and "voice.google.com" in t.get("url", "")]
+async def close(browser, target_id, why):
+    try:
+        await call(browser, "Target.closeTarget", {"targetId": target_id})
+        return True
+    except Exception as e:   # a vanished target must not change the diagnosis
+        log(f"could not close {why} {target_id[:8]}: {type(e).__name__}: {e}")
+        return False
 
 
 async def main():
     global BROWSER_WS
     browser = BROWSER_WS = get_json("/json/version")["webSocketDebuggerUrl"]
-    old = gv_pages()
+    old = [t["id"] for t in get_json("/json") if is_gv_page(t)]
     log(f"GV pages before: {len(old)}")
 
     new = (await call(browser, "Target.createTarget",
                       {"url": GV_URL, "background": True}))["targetId"]
     log(f"opened {new[:8]}")
+    keep_new = False
+    try:
+        deadline = time.monotonic() + LOAD
+        answered, value = False, None
+        while time.monotonic() < deadline:
+            a, v = await probe(new)
+            if a:
+                answered, value = True, v
+                if is_gv(v) or is_signed_out(v):
+                    break
+            await asyncio.sleep(POLL)
 
-    deadline = time.monotonic() + LOAD
-    value = None
-    while time.monotonic() < deadline:
-        value = await probe(new)
-        if is_gv(value) or is_signin(value):
-            break
-        await asyncio.sleep(POLL)
+        if not is_gv(value):
+            if is_signed_out(value):
+                log(f"new tab landed on a signed-out page ({value}); closed it, old pages kept")
+                return EXIT_SIGNED_OUT
+            if answered:
+                log(f"new tab answered but did not load GV within {LOAD:g}s (last: {value}); "
+                    "closed it, old pages kept, NOT a browser-wide fault")
+                return EXIT_UNEXPECTED
+            log(f"new tab never answered in {LOAD:g}s; closed it, old pages kept")
+            return EXIT_STUCK
 
-    if not is_gv(value):
-        await call(browser, "Target.closeTarget", {"targetId": new})
-        if is_signin(value):
-            log(f"new tab landed on sign-in ({value}); closed it, old pages kept")
-            return 4
-        log(f"new tab did not load GV within {LOAD:g}s (last: {value}); closed it, old pages kept")
-        return 3
-
-    for t in old:
-        if t != new:
-            await call(browser, "Target.closeTarget", {"targetId": t})
-    await asyncio.sleep(1)
-    after = await probe(new)
-    if not is_gv(after):
-        log(f"replaced, but the new tab stopped answering after the swap (last: {after})")
-        return 3
-    log(f"replaced {len(old)} page(s) with {new[:8]}: {after}")
-    return 0
+        keep_new = True
+        for t in old:
+            if t != new:
+                await close(browser, t, "old page")
+        for i in range(VERIFY_TRIES):
+            await asyncio.sleep(POLL if i else 1)
+            a, after = await probe(new)
+            if is_gv(after):
+                log(f"replaced {len(old)} page(s) with {new[:8]}: {after}")
+                return EXIT_OK
+        log(f"swapped, but the new tab stopped answering ({VERIFY_TRIES} tries; last: {after}); "
+            "the old pages are already closed")
+        return EXIT_STUCK
+    finally:
+        if not keep_new:
+            await close(browser, new, "new tab")
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(asyncio.run(asyncio.wait_for(main(), LOAD + 30)))
+        sys.exit(asyncio.run(asyncio.wait_for(main(), LOAD + 45)))
     except Exception as e:
         log(f"{type(e).__name__}: {e}")
-        sys.exit(1)
+        sys.exit(EXIT_ERROR)
