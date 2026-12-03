@@ -90,6 +90,24 @@ Not yet diagnosed.
   page with the kiosk in front; the cause is undiagnosed. See
   [SETUP-GVBridge.md](SETUP-GVBridge.md#rendering-a-covered-window-what-the-occlusion-flag-does-and-does-not-do).
 
+## `mute-gv-browser.py` never exited, leaking a process every 20 minutes (RESOLVED 2026-12-03)
+
+**Status:** Fixed on branch `fix/mute-gv-browser-timeout`. Reported by Radio Console:
+[`docs/prompts/2026-12-03-radioconsole-mute-gv-browser-process-leak.md`](prompts/2026-12-03-radioconsole-mute-gv-browser-process-leak.md).
+
+**Symptom (was):** 88 to 89 live `python3 /opt/rotary-phone/mute-gv-browser.py` processes on `radio`, one
+per `*/20` cron tick going back more than a day, holding about 1 GB of the box's 1.7 GB swap.
+**Root cause:** the script awaited `ws.recv()` with no timeout. A CDP tab that accepted the websocket and
+never answered `Runtime.evaluate` held it forever. `refresh-gv-cookies.sh` ran it with no `timeout`. Both
+scripts existed only on the box, so neither had been reviewed or tested.
+**Fix:** both now live in `deploy/`. Every wait in the mute script is bounded: the `/json` fetch, the
+handshake, each `recv`, and an overall cap. The cron wrapper adds `timeout -k 5 20` and a curl
+`--max-time`, and it no longer logs "Browser muted" when nothing was muted.
+`install-gv-cookie-refresh.sh` installs both on every deploy, which is checked by drift group `cookies`.
+The rsync `--delete` branch of the deploy now excludes them as well. Test:
+`deploy/tests/repro-mute-gv-browser.sh`, whose negative control runs the pre-fix script against the
+same silent tab.
+
 ## Caller hang-up while ringing was not noticed (RESOLVED 2026-10-03)
 
 **Status:** Resolved by PR #95 (deferred answer v3), owner UAT green on the box 2026-10-03.

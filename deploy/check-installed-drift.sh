@@ -5,6 +5,7 @@
 #   check-installed-drift.sh --group alarm  [--manifest FILE] [--ship-dir DIR]
 #   check-installed-drift.sh --group bridge [--manifest FILE] [--ship-dir DIR]
 #   check-installed-drift.sh --group relogin [--manifest FILE] [--ship-dir DIR]
+#   check-installed-drift.sh --group cookies [--manifest FILE] [--ship-dir DIR]
 #
 # Exit: 0 = every file in the group matches end to end
 #       1 = DRIFT — at least one link of the chain differs
@@ -14,7 +15,8 @@
 #
 #     repo (expected digest, computed on the deploying machine)
 #       -> shipped   (/opt/rotary-phone/deploy/...)
-#         -> installed (~/bin/..., ~/.config/systemd/user/...)
+#         -> installed (~/bin/..., ~/.config/systemd/user/..., and for the
+#            cookies group the PARENT of the ship dir: /opt/rotary-phone/)
 #
 # Comparing only shipped-vs-installed is a check that RUNS, PASSES, and answers
 # a different question. It would report "the two copies match" and be read as
@@ -94,7 +96,15 @@ case "$GROUP" in
     # actuator does nothing without it — so it is reported, not failed. But a driver that
     # is INSTALLED and not shipped, or shipped and not installed, is drift like any other.
     OPTIONAL=( "gv-relogin-signin.py|${HOME}/bin/gv-relogin-signin.py" ) ;;
-  *) echo "--group must be 'alarm', 'bridge' or 'relogin'" >&2; exit 2 ;;
+  cookies)
+    # The */20 cookie cron and rotary-phone-cookies.service call these. Installed beside
+    # the ship dir, not under ~/bin, because both callers name /opt/rotary-phone/ paths.
+    COOKIE_DIR="$(dirname "$SHIP_DIR")"
+    PAIRS=(
+      "refresh-gv-cookies.sh|${COOKIE_DIR}/refresh-gv-cookies.sh"
+      "mute-gv-browser.py|${COOKIE_DIR}/mute-gv-browser.py"
+    ) ;;
+  *) echo "--group must be 'alarm', 'bridge', 'relogin' or 'cookies'" >&2; exit 2 ;;
 esac
 
 if [ ! -r "$MANIFEST" ]; then
@@ -163,6 +173,8 @@ for pair in "${PAIRS[@]}"; do
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-bridge.sh  (review any flag diff; --skip-flag-check accepts it)."
         elif [ "$GROUP" = "relogin" ]; then
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-auto-relogin.sh"
+        elif [ "$GROUP" = "cookies" ]; then
+            echo "    ACTION: bash ${SHIP_DIR}/install-gv-cookie-refresh.sh"
         else
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-session-alarm.sh"
         fi
@@ -177,6 +189,8 @@ for pair in "${PAIRS[@]}"; do
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-bridge.sh  (review any flag diff; --skip-flag-check accepts it)."
         elif [ "$GROUP" = "relogin" ]; then
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-auto-relogin.sh"
+        elif [ "$GROUP" = "cookies" ]; then
+            echo "    ACTION: bash ${SHIP_DIR}/install-gv-cookie-refresh.sh"
         else
             echo "    ACTION: bash ${SHIP_DIR}/install-gv-session-alarm.sh"
         fi

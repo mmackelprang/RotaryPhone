@@ -534,7 +534,8 @@ There is no `GVBridge:HT801Ip` key; it was removed.
 | `~/.config/gv-bridge-chrome/` | Chrome profile holding the authenticated session |
 | `~/.config/gv-bridge-chrome.lock` | Launch lock shared by ensure and restart |
 | `~/.local/state/gv-bridge-restart.log` | Launch, restart and keyring-unlock log |
-| `/opt/rotary-phone/refresh-gv-cookies.sh` | Box-side cron (`*/20`) that calls `refresh-from-browser`. Not in this repo. Keep it: it is the backstop that revalidates a stale browser session unattended; the in-process retries (`StaleBrowserRetryDelaysMinutes`) only shorten the wait for it |
+| `/opt/rotary-phone/refresh-gv-cookies.sh` | Box-side cron (`*/20`, also `rotary-phone-cookies.service`) that calls `refresh-from-browser`, then mutes the GV tab. Keep it: it is the backstop that revalidates a stale browser session unattended; the in-process retries (`StaleBrowserRetryDelaysMinutes`) only shorten the wait for it. Source is `deploy/refresh-gv-cookies.sh`, installed by `install-gv-cookie-refresh.sh` on every deploy (drift group `cookies`) |
+| `/opt/rotary-phone/mute-gv-browser.py` | Mutes `voice.google.com` tabs over CDP `:9224`. Every wait is bounded, and the cron also runs it under `timeout 20`. Source is `deploy/mute-gv-browser.py` |
 | `/opt/rotary-phone/ChromeExtension/` | Superseded extension source. Passed to Chrome but not loaded |
 | `~/bin/gv-session-alarm.sh` | Session alarm (`install-gv-session-alarm.sh`; timer off until `--enable`) |
 | `/opt/rotary-phone/gv-account.conf` | Auto-relogin credential, mode 600, owner-populated |
