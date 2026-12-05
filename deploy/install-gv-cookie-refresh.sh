@@ -5,6 +5,7 @@
 #   deploy/refresh-gv-cookies.sh -> /opt/rotary-phone/refresh-gv-cookies.sh
 #   deploy/mute-gv-browser.py    -> /opt/rotary-phone/mute-gv-browser.py
 #   deploy/gv-bridge-tab-repair.py -> /opt/rotary-phone/gv-bridge-tab-repair.py
+#   deploy/gv-bridge-page-metrics.py -> /opt/rotary-phone/gv-bridge-page-metrics.py
 #
 #   bash /opt/rotary-phone/deploy/install-gv-cookie-refresh.sh
 #
@@ -69,10 +70,11 @@ install_one() {
 # All present before any is touched: the wrapper calls the other two by path, and
 # they are meant to move together. The wrapper goes LAST, so it never runs beside
 # helpers older than the ones it expects.
-for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py; do
+for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py gv-bridge-page-metrics.py; do
     [ -f "${DEPLOY_DIR}/${f}" ] || fail "missing ${DEPLOY_DIR}/${f}: the deploy did not ship it. Nothing installed."
 done
 
 install_one mute-gv-browser.py
 install_one gv-bridge-tab-repair.py
+install_one gv-bridge-page-metrics.py
 install_one refresh-gv-cookies.sh

@@ -47,7 +47,29 @@
 #    relogin drives the one GV/sign-in page and trips its breaker permanently if a second
 #    one appears under it.
 #
-# Test overrides (deploy/tests/repro-mute-gv-browser.sh, repro-gv-tab-repair.sh):
+# 4. MEMORY RECYCLE OF A HEALTHY BUT BLOATED GV PAGE (added 2026-12-05, after Radio Console
+#    measured the GV renderer at ~2.18 GB after 46.5 h without a reload, ~98 detached frames
+#    retained: docs/prompts/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth.md).
+#    Runs only when this tick's mute SUCCEEDED (the page answers) and step 3 did not just
+#    replace the tab. gv-bridge-page-metrics.py reads the page's own Performance.getMetrics;
+#    each tick's figures are appended to ${STATE_DIR}/page-metrics.log (capped), which is
+#    the long-term curve. Exit 10 = over GV_MEM_MAX_FRAMES (30) or GV_MEM_MAX_HEAP_MB (500).
+#    GATES, in order, and only the last one spends the budget:
+#      * GV_MEM_RECYCLE_COOLDOWN (4 h) since the last recycle; a future stamp counts as expired;
+#      * the phone is Idle (GET /api/phone/status). Anything else, or no answer, DEFERS:
+#        calls do not run through this page (the .NET SIP transport carries them; the page
+#        froze for 30 h on 2026-12-02 with calls unaffected), but deferring costs 20 minutes
+#        and a recycle under a call would make any surprise land on the worst moment;
+#      * gv-auto-relogin's lock, taken without waiting, as in step 3.
+#    ACTION: gv-bridge-tab-repair.py, the same verified open-new-then-close-old swap.
+#    The memory path NEVER restarts Chrome. If the new tab fails, the repair keeps the old
+#    page (exit 3/4/5 before the swap) and a page that stops answering after the swap is
+#    step 3's business on the following ticks.
+#
+# Test overrides (deploy/tests/repro-mute-gv-browser.sh, repro-gv-tab-repair.sh,
+#   repro-gv-memory-recycle.sh):
+#   GV_PAGE_METRICS_SCRIPT  GV_PAGE_METRICS_HARD_LIMIT  GV_MEM_RECYCLE_COOLDOWN
+#   GV_PHONE_STATUS_URL  GV_PAGE_METRICS_LOG_LINES
 #   GV_COOKIE_REFRESH_URL  MUTE_GV_SCRIPT  MUTE_GV_HARD_LIMIT  GV_REFRESH_CURL_MAX
 #   GV_TAB_REPAIR_SCRIPT  GV_TAB_REPAIR_STRIKES  GV_TAB_REPAIR_COOLDOWN
 #   GV_TAB_REPAIR_STATE_DIR  GV_TAB_REPAIR_HARD_LIMIT  GV_TAB_REPAIR_MIN_GAP
@@ -67,6 +89,11 @@ REPAIR_LIMIT="${GV_TAB_REPAIR_HARD_LIMIT:-100}"   # above the repair's own 90 s 
 REPAIR_MIN_GAP="${GV_TAB_REPAIR_MIN_GAP:-600}"
 STATE_DIR="${GV_TAB_REPAIR_STATE_DIR:-${HOME}/.local/state/gv-tab-repair}"
 RELOGIN_LOCK="${GV_RELOGIN_LOCK_FILE:-${HOME}/.local/state/gv-auto-relogin.lock}"
+METRICS_SCRIPT="${GV_PAGE_METRICS_SCRIPT:-${HERE}/gv-bridge-page-metrics.py}"
+METRICS_LIMIT="${GV_PAGE_METRICS_HARD_LIMIT:-25}"     # above the script's own 5 + 12 s caps
+MEM_COOLDOWN="${GV_MEM_RECYCLE_COOLDOWN:-14400}"
+PHONE_STATUS_URL="${GV_PHONE_STATUS_URL:-http://localhost:5004/api/phone/status}"
+METRICS_LOG_LINES="${GV_PAGE_METRICS_LOG_LINES:-5000}"  # ~69 days at one line per 20 min
 log() { logger -t gv-cookie-refresh "$1"; }
 # A state file's value as a plain decimal: anything empty, non-numeric or absurdly long
 # is 0, and leading zeros are not octal ("08" broke $(( )) and silently skipped the whole
@@ -83,6 +110,13 @@ restart_bridge() {
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
       systemctl --user start --no-block gv-bridge-restart.service
   fi
+}
+
+# Take gv-auto-relogin's lock on fd 7 WITHOUT waiting. 0 = held (release with exec 7>&-),
+# 1 = could not open it, 2 = a relogin holds it.
+take_relogin_lock() {
+  { mkdir -p "$(dirname "$RELOGIN_LOCK")" 2>/dev/null; exec 7>>"$RELOGIN_LOCK"; } 2>/dev/null || return 1
+  flock -n 7 || { exec 7>&-; return 2; }
 }
 
 # 1. Refresh cookies via CDP. Under 20 minutes, so a slow refresh cannot overlap the next tick.
@@ -115,6 +149,7 @@ LAST_STRIKE_FILE="${STATE_DIR}/last-strike"
 LAST_FILE="${STATE_DIR}/last-repair"
 now=$(date +%s)
 strikes=$(num "$STRIKES_FILE")
+did_repair=0
 
 case "$MUTE_RC" in
   0) strikes=0 ;;
@@ -131,30 +166,77 @@ if [ "$strikes" -ge "$REPAIR_STRIKES" ]; then
   last=$(num "$LAST_FILE")
   if [ "$last" -le "$now" ] && [ $((now - last)) -lt "$REPAIR_COOLDOWN" ]; then
     log "tab-repair: GV page stuck for ${strikes} ticks, but last repair was $((now - last))s ago (cooldown ${REPAIR_COOLDOWN}s); waiting"
-  elif ! { mkdir -p "$(dirname "$RELOGIN_LOCK")" 2>/dev/null; exec 7>>"$RELOGIN_LOCK"; } 2>/dev/null; then
-    log "tab-repair: cannot open the auto-relogin lock ${RELOGIN_LOCK}; skipped"
-  elif ! flock -n 7; then
-    log "tab-repair: gv-auto-relogin is running (holds ${RELOGIN_LOCK}); not touching the tabs under it, will retry next tick"
-    exec 7>&-
   else
-    echo "$now" > "$LAST_FILE"
-    log "tab-repair: GV page stuck for ${strikes} counted ticks; replacing the tab"
-    REPAIR_OUT=$(timeout -k 5 "$REPAIR_LIMIT" python3 "$REPAIR_SCRIPT" 2>&1 9>&-)
-    REPAIR_RC=$?
-    case "$REPAIR_RC" in
-      0) log "tab-repair: REPAIRED: $REPAIR_OUT"; echo 0 > "$STRIKES_FILE" ;;
-      3) log "tab-repair: new tab never answered, RESTARTING bridge Chrome: $REPAIR_OUT"
-         if RESTART_OUT=$(restart_bridge 2>&1 7>&- 9>&-); then
-           log "tab-repair: bridge restart requested"; echo 0 > "$STRIKES_FILE"
-         else
-           log "tab-repair: bridge restart request FAILED: $RESTART_OUT"
-         fi ;;
-      4) log "tab-repair: GV is SIGNED OUT; not restarting, the session alarm and auto-relogin own this: $REPAIR_OUT" ;;
-      5) log "tab-repair: new tab loaded somewhere unexpected; not restarting (renderers work): $REPAIR_OUT" ;;
-      *) log "tab-repair: repair FAILED (exit $REPAIR_RC): $REPAIR_OUT" ;;
-    esac
-    exec 7>&-
+    take_relogin_lock; lock_rc=$?
+    if [ "$lock_rc" -eq 1 ]; then
+      log "tab-repair: cannot open the auto-relogin lock ${RELOGIN_LOCK}; skipped"
+    elif [ "$lock_rc" -eq 2 ]; then
+      log "tab-repair: gv-auto-relogin is running (holds ${RELOGIN_LOCK}); not touching the tabs under it, will retry next tick"
+    else
+      did_repair=1
+      echo "$now" > "$LAST_FILE"
+      log "tab-repair: GV page stuck for ${strikes} counted ticks; replacing the tab"
+      REPAIR_OUT=$(timeout -k 5 "$REPAIR_LIMIT" python3 "$REPAIR_SCRIPT" 2>&1 9>&-)
+      REPAIR_RC=$?
+      case "$REPAIR_RC" in
+        0) log "tab-repair: REPAIRED: $REPAIR_OUT"; echo 0 > "$STRIKES_FILE" ;;
+        3) log "tab-repair: new tab never answered, RESTARTING bridge Chrome: $REPAIR_OUT"
+           if RESTART_OUT=$(restart_bridge 2>&1 7>&- 9>&-); then
+             log "tab-repair: bridge restart requested"; echo 0 > "$STRIKES_FILE"
+           else
+             log "tab-repair: bridge restart request FAILED: $RESTART_OUT"
+           fi ;;
+        4) log "tab-repair: GV is SIGNED OUT; not restarting, the session alarm and auto-relogin own this: $REPAIR_OUT" ;;
+        5) log "tab-repair: new tab loaded somewhere unexpected; not restarting (renderers work): $REPAIR_OUT" ;;
+        *) log "tab-repair: repair FAILED (exit $REPAIR_RC): $REPAIR_OUT" ;;
+      esac
+      exec 7>&-
+    fi
   fi
+fi
+
+# 4. Memory recycle of a healthy but bloated GV page (see the header).
+if [ "$MUTE_RC" -eq 0 ] && [ "$did_repair" -eq 0 ]; then
+  METRICS_LOG="${STATE_DIR}/page-metrics.log"
+  METRICS_OUT=$(timeout -k 5 "$METRICS_LIMIT" python3 "$METRICS_SCRIPT" 2>&1 9>&-)
+  METRICS_RC=$?
+  METRICS_ONE=$(printf '%s' "$METRICS_OUT" | tr '\n' ' ' | sed 's/ *$//')
+  printf '%s\trc=%s\t%s\n' "$(date -Iseconds)" "$METRICS_RC" "$METRICS_ONE" >> "$METRICS_LOG" 2>/dev/null
+  if [ "$(wc -l < "$METRICS_LOG" 2>/dev/null || echo 0)" -gt "$METRICS_LOG_LINES" ]; then
+    tail -n "$METRICS_LOG_LINES" "$METRICS_LOG" > "${METRICS_LOG}.new" 2>/dev/null && mv -f "${METRICS_LOG}.new" "$METRICS_LOG"
+  fi
+  case "$METRICS_RC" in
+    0) : ;;   # under threshold: the history line above is the whole record
+    10)
+      MEM_LAST_FILE="${STATE_DIR}/last-mem-recycle"
+      mem_last=$(num "$MEM_LAST_FILE")
+      CALL_STATE=$(curl -s --max-time 5 "$PHONE_STATUS_URL" 2>/dev/null \
+        | grep -o '"callState"[[:space:]]*:[[:space:]]*"[A-Za-z]*"' | sed 's/.*"\([A-Za-z]*\)"$/\1/')
+      if [ "$mem_last" -le "$now" ] && [ $((now - mem_last)) -lt "$MEM_COOLDOWN" ]; then
+        log "mem-recycle: over threshold (${METRICS_ONE}), but last recycle was $((now - mem_last))s ago (cooldown ${MEM_COOLDOWN}s); waiting"
+      elif [ "$CALL_STATE" != "Idle" ]; then
+        log "mem-recycle: over threshold (${METRICS_ONE}), DEFERRED: phone call state is '${CALL_STATE:-unknown}', not Idle"
+      else
+        take_relogin_lock; lock_rc=$?
+        if [ "$lock_rc" -eq 1 ]; then
+          log "mem-recycle: cannot open the auto-relogin lock ${RELOGIN_LOCK}; skipped"
+        elif [ "$lock_rc" -eq 2 ]; then
+          log "mem-recycle: gv-auto-relogin is running (holds ${RELOGIN_LOCK}); deferred"
+        else
+          echo "$now" > "$MEM_LAST_FILE"
+          REPAIR_OUT=$(timeout -k 5 "$REPAIR_LIMIT" python3 "$REPAIR_SCRIPT" 2>&1 7>&- 9>&-)
+          REPAIR_RC=$?
+          exec 7>&-
+          if [ "$REPAIR_RC" -eq 0 ]; then
+            AFTER=$(timeout -k 5 "$METRICS_LIMIT" python3 "$METRICS_SCRIPT" 2>&1 9>&- | tr '\n' ' ' | sed 's/ *$//')
+            log "mem-recycle: RECYCLED. before: ${METRICS_ONE} | after: ${AFTER}"
+          else
+            log "mem-recycle: recycle FAILED (repair exit $REPAIR_RC), NOT restarting Chrome (the memory path never does): $REPAIR_OUT"
+          fi
+        fi
+      fi ;;
+    *) log "mem-recycle: page metrics unavailable (exit $METRICS_RC): $METRICS_ONE" ;;
+  esac
 fi
 
 exit 0

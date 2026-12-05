@@ -104,6 +104,7 @@ case "$GROUP" in
       "refresh-gv-cookies.sh|${COOKIE_DIR}/refresh-gv-cookies.sh"
       "mute-gv-browser.py|${COOKIE_DIR}/mute-gv-browser.py"
       "gv-bridge-tab-repair.py|${COOKIE_DIR}/gv-bridge-tab-repair.py"
+      "gv-bridge-page-metrics.py|${COOKIE_DIR}/gv-bridge-page-metrics.py"
     ) ;;
   *) echo "--group must be 'alarm', 'bridge', 'relogin' or 'cookies'" >&2; exit 2 ;;
 esac

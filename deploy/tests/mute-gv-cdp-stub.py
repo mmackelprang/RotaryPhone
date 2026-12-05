@@ -38,6 +38,12 @@ and Target.closeTarget (removes it). --newtab decides how a created tab behaves:
 --close-fails makes Target.closeTarget of the original GV page return a CDP error
 ("No target with given id"), as when a target vanishes between /json and the close.
 
+Memory recycle (gv-bridge-page-metrics.py, repro-gv-memory-recycle.sh): the GV page answers
+Performance.enable/getMetrics/disable (unless --mode hang), reporting --frames and --heap-mb;
+a created tab reports a fresh page (7 frames, 60 MB). --metrics-error makes the GV page's
+getMetrics a CDP error. GET /api/phone/status serves {"callState": --call-state}, the shape
+the RotaryPhone server returns.
+
 Every frame received is appended to --log as one JSON line, so the harness
 asserts on what the target RECEIVED, not on what the script says it did.
 """
@@ -56,6 +62,10 @@ ap.add_argument("--mode", required=True,
 ap.add_argument("--newtab", default="good", choices=["good", "stuck", "signedout", "workspace", "neterror", "blank", "cdperror", "goodthenstuck"])
 ap.add_argument("--close-fails", action="store_true")
 ap.add_argument("--blank-polls", type=int, default=1)
+ap.add_argument("--frames", type=int, default=7)
+ap.add_argument("--heap-mb", type=int, default=80)
+ap.add_argument("--metrics-error", action="store_true")
+ap.add_argument("--call-state", default="Idle")
 ap.add_argument("--ports-file", required=True)
 ap.add_argument("--log", required=True)
 args = ap.parse_args()
@@ -90,12 +100,24 @@ async def browser(ws, msg):
         await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32601, "message": "stub"}}))
 
 
+def metrics_reply(msg, frames, heap_mb):
+    if msg["method"] != "Performance.getMetrics":
+        return {"id": msg["id"], "result": {}}
+    return {"id": msg["id"], "result": {"metrics": [
+        {"name": "Frames", "value": frames}, {"name": "Documents", "value": frames},
+        {"name": "JSHeapUsedSize", "value": heap_mb * 1024 * 1024},
+        {"name": "JSEventListeners", "value": 900}, {"name": "Nodes", "value": 3000}]}}
+
+
 async def new_tab(ws, msg, tid):
     n = STATE["probes"][tid] = STATE["probes"].get(tid, 0) + 1
     mode = args.newtab
     if mode == "goodthenstuck":
         mode = "stuck" if STATE["closed"] else "good"
     if mode == "stuck":
+        return
+    if msg["method"].startswith("Performance."):
+        await ws.send(json.dumps(metrics_reply(msg, 7, 60)))
         return
     if mode == "cdperror":
         await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "stub refuses"}}))
@@ -131,6 +153,12 @@ async def target(ws):
             await ws.send(json.dumps({"id": msg["id"], "result": {"result": {"type": "string", "value": "ok"}}}))
             continue
         if args.mode == "hang":
+            continue
+        if msg["method"].startswith("Performance."):
+            if args.metrics_error and msg["method"] == "Performance.getMetrics":
+                await ws.send(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "stub"}}))
+            else:
+                await ws.send(json.dumps(metrics_reply(msg, args.frames, args.heap_mb)))
             continue
         if args.mode == "flood":
             while True:
@@ -175,6 +203,15 @@ async def main():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/api/phone/status":
+                body = json.dumps({"callState": args.call_state, "dialedNumber": "",
+                                   "incomingNumber": None, "callId": None}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/json/version":
                 body = json.dumps({"Browser": "Stub/1",
                                    "webSocketDebuggerUrl": f"ws://127.0.0.1:{ws_port}/devtools/browser/B"}).encode()
