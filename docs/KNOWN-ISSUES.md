@@ -92,8 +92,11 @@ Not yet diagnosed.
 
 ## The bridge Chrome's Google Voice renderer grows without bound (MITIGATED 2026-12-05, cause open)
 
-**Status:** Bounded by an automatic recycle on branch `fix/gv-renderer-memory-recycle`. Root cause not
-established. Reported by Radio Console:
+**Status:** Bounded by an automatic recycle (PR #113), deployed 2026-12-05 as `1.0.0+54c2a19`. The first
+recycle ran at 15:00:09 and took the renderer from ~2.2 GB to ~302 MB (frames 108 to 12, heap 1,082 MB to
+58 MB). A fresh page starts at ~12 frames, so expect a recycle every ~8-9 h. Root cause not established.
+Reply: [`docs/handoffs/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth-reply.md`](handoffs/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth-reply.md).
+Reported by Radio Console:
 [`docs/prompts/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth.md`](prompts/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth.md).
 
 **Symptom:** the `voice.google.com` renderer reached ~2.19 GB (1.38 GB resident, 0.81 GB swapped) after
