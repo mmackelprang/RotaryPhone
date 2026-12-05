@@ -216,10 +216,10 @@ stop_stub
 # ---- install-gv-cookie-refresh.sh + check-installed-drift.sh --group cookies ----
 echo "== K: installer and drift group"
 OPT="$WORK/opt"; mkdir -p "$OPT/deploy"
-for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py install-gv-cookie-refresh.sh check-installed-drift.sh; do
+for f in refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py gv-bridge-page-metrics.py install-gv-cookie-refresh.sh check-installed-drift.sh; do
     cp "$DEPLOY/$f" "$OPT/deploy/"
 done
-( cd "$DEPLOY" && sha256sum refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py ) > "$OPT/deploy/.shipped-manifest.sha256"
+( cd "$DEPLOY" && sha256sum refresh-gv-cookies.sh mute-gv-browser.py gv-bridge-tab-repair.py gv-bridge-page-metrics.py ) > "$OPT/deploy/.shipped-manifest.sha256"
 printf 'old\n' > "$OPT/refresh-gv-cookies.sh"   # a pre-existing box-only copy
 
 bash "$OPT/deploy/check-installed-drift.sh" --group cookies --ship-dir "$OPT/deploy" >/dev/null
@@ -228,6 +228,7 @@ check "K  drift before install = 1 (installed differs)" 1 $?
 bash "$OPT/deploy/install-gv-cookie-refresh.sh" >/dev/null; check "K  installer exit 0" 0 $?
 cmp -s "$OPT/refresh-gv-cookies.sh" "$DEPLOY/refresh-gv-cookies.sh"; check "K  wrapper installed" 0 $?
 cmp -s "$OPT/mute-gv-browser.py"    "$DEPLOY/mute-gv-browser.py";    check "K  mute installed" 0 $?
+cmp -s "$OPT/gv-bridge-page-metrics.py" "$DEPLOY/gv-bridge-page-metrics.py"; check "K  page metrics installed" 0 $?
 check "K  wrapper executable" 755 "$(stat -c %a "$OPT/refresh-gv-cookies.sh")"
 check "K  old copy backed up" old "$(cat "$OPT/refresh-gv-cookies.sh.bak" 2>/dev/null)"
 check "K  no .new left behind" 0 "$(ls "$OPT"/*.new 2>/dev/null | wc -l)"

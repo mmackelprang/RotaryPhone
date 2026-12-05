@@ -488,6 +488,7 @@ if ($rsyncAvailable) {
   #   /opt/rotary-phone/refresh-gv-cookies.sh   <- the load-bearing */20 cookie cron. Since
   #   /opt/rotary-phone/mute-gv-browser.py         2026-12-03 these and
   #   /opt/rotary-phone/gv-bridge-tab-repair.py    are in deploy/ and are
+  #   /opt/rotary-phone/gv-bridge-page-metrics.py  (2026-12-05)
   #                                                re-installed by install-gv-cookie-refresh.sh
   #                                                AFTER this sync. They are ALSO excluded below
   #                                                (anchored, top level only) so the cron never
@@ -504,6 +505,7 @@ if ($rsyncAvailable) {
     --exclude '/refresh-gv-cookies.sh' `
     --exclude '/mute-gv-browser.py' `
     --exclude '/gv-bridge-tab-repair.py' `
+    --exclude '/gv-bridge-page-metrics.py' `
     --exclude 'data/' `
     --exclude 'logs/' `
     -e ssh `

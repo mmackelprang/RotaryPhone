@@ -1,6 +1,6 @@
 # Known Issues
 
-**Last updated:** October 4, 2026
+**Last updated:** December 5, 2026
 
 Open issues and open work come first. Resolved entries follow and are kept as a record of what went
 wrong and why; they describe the system as it was at the time.
@@ -89,6 +89,50 @@ Not yet diagnosed.
 - **Auto-relogin has not yet signed in unattended.** The 2026-09-26 attempts failed on Google's password
   page with the kiosk in front; the cause is undiagnosed. See
   [SETUP-GVBridge.md](SETUP-GVBridge.md#rendering-a-covered-window-what-the-occlusion-flag-does-and-does-not-do).
+
+## The bridge Chrome's Google Voice renderer grows without bound (MITIGATED 2026-12-05, cause open)
+
+**Status:** Bounded by an automatic recycle on branch `fix/gv-renderer-memory-recycle`. Root cause not
+established. Reported by Radio Console:
+[`docs/prompts/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth.md`](prompts/2026-12-05-radioconsole-gv-bridge-renderer-memory-growth.md).
+
+**Symptom:** the `voice.google.com` renderer reached ~2.19 GB (1.38 GB resident, 0.81 GB swapped) after
+46.6 h without a reload. That is more than any other process on the 3.6 GB box, which runs the audio
+engine. A fresh tab holds ~318 MB. Inside the page: `JSHeapUsedSize` 1.11 GB at 99.5% of the heap total
+(reachable, so GC does not return it), and 104 `Frames` and 104 `Documents` with 6 iframes in the live DOM.
+About 98 frames are therefore detached but retained, roughly one every 28 minutes.
+**What is ruled in and out so far** (2026-12-05, read-only):
+- **The stale extension is not loaded.** `Target.getTargets` on the browser lists no extension target, which
+  confirms that Chrome 151 ignores `--load-extension`. The flag and `/opt/rotary-phone/ChromeExtension/`
+  are dead weight, left for a separate cleanup.
+- **Our 20-minute CDP calls create no frames by design:** `Network.getCookies`, one idempotent
+  `Runtime.evaluate` and now `Performance.getMetrics`. Whether they trigger one is still to be shown from
+  the curve below.
+- **Not only steady growth.** Between 14:31 and 14:36 an inbound call arrived (14:32). In that window
+  `Documents` went 104 to 106, listeners +240, nodes +1,190, and the renderer gained ~86 MB in 10 minutes.
+  Page activity such as calls and messages may add growth on top of the timer-like frame leak.
+- The open lead from the report stands: Google's `accounts.google.com/RotateCookiesPage` iframe, created on
+  a schedule and dropped from the DOM while its window is still referenced. It is unconfirmed, and if true
+  it is Google's to fix.
+
+**Mitigation (step 4 of `refresh-gv-cookies.sh`):**
+- **Measure.** Every 20 minutes, when the mute succeeded, `gv-bridge-page-metrics.py` reads the page's own
+  `Performance.getMetrics` (read-only). One line per tick goes to
+  `~/.local/state/gv-tab-repair/page-metrics.log`, capped at 5,000 lines (about 69 days). That file is the
+  long-term curve.
+- **Trigger.** `Frames` > 30 (fresh page ~7) or `JSHeapUsedSize` > 500 MB.
+- **Gates.** At most once per 4 h. Only when `GET /api/phone/status` says `Idle`; any other state, or no
+  answer, defers. Calls do not run through this page, but a deferral costs only 20 minutes. Never under
+  gv-auto-relogin's lock.
+- **Action.** `gv-bridge-tab-repair.py`, the same verified open-new-then-close-old swap as below. The
+  memory path **never restarts Chrome**: if the new tab fails, the old page is kept, and a page that stops
+  answering is step 3's to handle.
+- **Logs.** Journal tag `gv-cookie-refresh`, lines prefixed `mem-recycle:`. A recycle logs the before and
+  after figures. Test: `deploy/tests/repro-gv-memory-recycle.sh`.
+
+**Still to do for the root cause:** on a fresh tab, at ~300-500 MB, use `Runtime.queryObjects` on
+`HTMLIFrameElement.prototype`, which avoids a full heap snapshot, to read the `src` of the detached
+iframes. Then line the `Frames` steps in `page-metrics.log` up against the cron and against calls.
 
 ## The bridge Chrome's Google Voice page stopped running and nothing noticed (RESOLVED 2026-12-03)
 
