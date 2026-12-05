@@ -19,14 +19,13 @@
 #
 # What the bridge is FOR: holding one authenticated Google Voice session that
 # RotaryPhone's API can scrape cookies from over CDP. It no longer carries call
-# audio or drives answer/hangup — see the --load-extension note below.
+# audio or drives answer/hangup — see the extension note below.
 # =============================================================================
 set -u
 
 # Paths are overridable so the script can be exercised outside the radio box;
 # the defaults are the values the box actually runs with.
 PROFILE="${GV_BRIDGE_PROFILE:-${HOME}/.config/gv-bridge-chrome}"
-EXTENSION_DIR="${GV_BRIDGE_EXTENSION_DIR:-/opt/rotary-phone/ChromeExtension}"
 CDP_PORT="${GV_BRIDGE_CDP_PORT:-9224}"
 LOG="${GV_BRIDGE_LOG:-${HOME}/.local/state/gv-bridge-restart.log}"
 BRIDGE_URL="${GV_BRIDGE_URL:-https://voice.google.com}"
@@ -37,25 +36,19 @@ ts() { date '+%Y-%m-%d %H:%M:%S'; }
 # --- The launch command line -------------------------------------------------
 # Built HERE, before the lock and before any mkdir, so --print-config below can
 # report it without taking the lock or touching the filesystem. The construction
-# is pure — a [ -d ] test and array appends — so nothing changes by it happening
-# earlier than it used to.
+# is pure (one array literal), so nothing changes by it happening earlier than
+# it used to.
 CHROME_ARGS=(
   # Keeps Google Voice's own ringer and call audio out of the console speakers.
   --mute-audio
-)
+  # No --load-extension, deliberately (removed 2026-12-05). Chrome has ignored it
+  # since v137 (the box runs 151): Target.getTargets listed no extension target
+  # on 2026-12-05, and the profile listed only built-ins on 2026-08-18. Calls never
+  # needed it: audio runs on the SIPSorcery DTLS-SRTP path in the .NET service and
+  # answer/hangup go over SIP. A dead flag pointing at unreviewed code is how
+  # mute-gv-browser.py went unnoticed, so the flag and /opt/rotary-phone/
+  # ChromeExtension/ are both gone. Do not add code that assumes an extension.
 
-# Chrome has ignored --load-extension since v137; this box runs Chrome 151, and
-# the live profile's Preferences file lists only Chrome's built-in extensions —
-# the GV Bridge extension is NOT loaded (verified 2026-08-18). Calls work anyway
-# because audio moved to the SIPSorcery DTLS-SRTP path in the .NET service and
-# answer/hangup go over SIP, not DOM clicks. The flag is passed only to keep this
-# command line identical to the process the box is running today; nothing
-# depends on it. Do not add code that assumes the extension is present.
-if [ -d "${EXTENSION_DIR}" ]; then
-  CHROME_ARGS+=( "--load-extension=${EXTENSION_DIR}" )
-fi
-
-CHROME_ARGS+=(
   "--user-data-dir=${PROFILE}"
   --no-first-run
   --disable-default-apps

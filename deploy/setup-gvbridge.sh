@@ -22,9 +22,9 @@
 #   5. Installs the login autostart entry
 #   6. Creates a desktop shortcut that runs the ensure script
 #
-# Optional legacy path (--with-legacy-extension-service): additionally
-# provisions the superseded snap-Chromium + --load-extension configuration.
-# Off by default; see step 7.
+# The superseded snap-Chromium + extension path (--with-legacy-extension-service)
+# was removed on 2026-12-05 with the extension itself: Chrome had ignored
+# --load-extension since v137, and the extension source left the repo in 4e24f88.
 #
 # After running:
 #   - The watchdog brings the bridge up within 2 minutes, and keeps it up.
@@ -33,10 +33,8 @@
 
 set -euo pipefail
 
-WITH_LEGACY_EXTENSION_SERVICE=0
 for arg in "$@"; do
     case "$arg" in
-        --with-legacy-extension-service) WITH_LEGACY_EXTENSION_SERVICE=1 ;;
         -h|--help)
             sed -n '2,31p' "$0"
             exit 0
@@ -50,7 +48,6 @@ done
 
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/opt/rotary-phone"
-EXTENSION_DIR="${INSTALL_DIR}/ChromeExtension"
 DATA_DIR="${INSTALL_DIR}/data"
 BIN_DIR="${HOME}/bin"
 PROFILE_DIR="${HOME}/.config/gv-bridge-chrome"
@@ -235,111 +232,6 @@ Terminal=false
 Type=Application
 Categories=Utility;
 EOF
-
-if [ -d "${EXTENSION_DIR}" ]; then
-    log "Extension source present at ${EXTENSION_DIR} (passed to Chrome, but inert — see below)."
-else
-    warn "No extension at ${EXTENSION_DIR}. Not fatal: the current path does not use it."
-fi
-
-# --- Step 7: Legacy snap-Chromium + extension service (superseded, opt-in) ---
-# Why this is no longer the default, on evidence rather than preference:
-#
-#   * Chrome has ignored --load-extension since v137. This box runs Chrome 151,
-#     and the live bridge profile's Preferences file lists only Chrome's five
-#     built-in extensions — the GV Bridge extension is not loaded (2026-08-18).
-#   * A live call still completed with audio in BOTH directions under exactly
-#     that configuration: /api/diagnostics/audio-bridge reported
-#     inboundFramesSent 345, outboundFramesReceived 341, bidirectionalAudio true,
-#     zero errors. Audio therefore runs on the SIPSorcery DTLS-SRTP path from
-#     docs/archive/gv-call-path/2026-03-27-gv-api-migration-design.md, not on the
-#     extension's tabCapture relay, and answer/hangup go over SIP rather than DOM
-#     clicking.
-#   * The browser's only remaining job is holding a session CDP can read cookies
-#     from — which needs no extension.
-#
-# The provisioning is kept, not deleted, so the older configuration can still be
-# stood up deliberately. It is NOT enabled even when requested: the unit below
-# binds the same CDP port (9224) as the live bridge and would race it.
-if [ "${WITH_LEGACY_EXTENSION_SERVICE}" -eq 1 ]; then
-    warn "Provisioning the SUPERSEDED snap-Chromium + extension configuration."
-    warn "It will be installed but NOT enabled — it binds CDP port 9224, which the"
-    warn "current bridge already owns. Stop the current bridge before starting it."
-
-    LEGACY_PROFILE_DIR="${HOME}/snap/chromium/common/gv-bridge-profile"
-    LEGACY_EXTENSION_DIR="${LEGACY_PROFILE_DIR}/Extension"
-
-    CHROME_BIN=""
-    for candidate in chromium chromium-browser; do
-        if command -v "$candidate" &>/dev/null; then CHROME_BIN="$candidate"; break; fi
-    done
-    if [ -z "$CHROME_BIN" ]; then
-        log "Installing Chromium via snap..."
-        sudo snap install chromium
-        CHROME_BIN="chromium"
-    fi
-
-    if [ ! -f "${EXTENSION_DIR}/manifest.json" ]; then
-        warn "Chrome extension not found at ${EXTENSION_DIR}/manifest.json — skipping legacy setup."
-    else
-        log "Copying extension to the snap-accessible path..."
-        mkdir -p "${LEGACY_EXTENSION_DIR}"
-        cp -r "${EXTENSION_DIR}/"* "${LEGACY_EXTENSION_DIR}/"
-
-        log "Creating systemd user service: gv-bridge-chrome.service (not enabled)"
-        cat > "${SYSTEMD_USER_DIR}/gv-bridge-chrome.service" << EOF
-[Unit]
-Description=GV Bridge Chromium (voice.google.com with extension) — SUPERSEDED
-After=graphical-session.target rotary-phone.service
-Wants=rotary-phone.service
-
-[Service]
-Type=simple
-ExecStartPre=/bin/sleep 5
-ExecStart=${CHROME_BIN} \\
-    --load-extension=${LEGACY_EXTENSION_DIR} \\
-    --user-data-dir=${LEGACY_PROFILE_DIR} \\
-    --no-first-run \\
-    --disable-default-apps \\
-    --disable-popup-blocking \\
-    --disable-notifications \\
-    --disable-background-timer-throttling \\
-    --disable-renderer-backgrounding \\
-    --disable-backgrounding-occluded-windows \\
-    --autoplay-policy=no-user-gesture-required \\
-    --mute-audio \\
-    --window-size=800,600 \\
-    --window-position=10000,10000 \\
-    --ozone-platform=wayland \\
-    --remote-debugging-port=9224 \\
-    --remote-allow-origins=* \\
-    https://voice.google.com
-Restart=on-failure
-RestartSec=10
-Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/$(id -u)
-Environment=WAYLAND_DISPLAY=wayland-0
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-
-[Install]
-WantedBy=default.target
-EOF
-
-        # These policies apply to Chromium only; /etc/chromium/policies is not
-        # read by Google Chrome, so they belong to the legacy path and nothing
-        # else. The current path suppresses audio with --mute-audio instead.
-        log "Installing Chromium notification/autoplay policies..."
-        sudo mkdir -p /etc/chromium/policies/managed
-        sudo tee /etc/chromium/policies/managed/gv-bridge.json > /dev/null << 'POLICYEOF'
-{
-  "DefaultNotificationsSetting": 2,
-  "NotificationsBlockedForUrls": ["https://voice.google.com"],
-  "AutoplayAllowlist": ["https://voice.google.com"]
-}
-POLICYEOF
-        systemctl --user daemon-reload
-    fi
-fi
 
 # --- Done ---
 echo ""

@@ -7,15 +7,17 @@
 # Exit 0 only if (a) every check passes against the real files AND (b) every
 # mutation below is caught. No box, no Chrome: systemd-run and pgrep are stubbed.
 #
-# Launch paths, as of 2026-09-25 (grep for google-chrome / systemd-run under deploy/):
+# Launch paths, as of 2026-12-05 (grep for google-chrome / systemd-run under deploy/):
 #
 #   1. gv-bridge-ensure.sh      -- THE launch line. The watchdog timer, the login
 #                                  autostart entry and the desktop shortcut all run it.
 #   2. gv-bridge-restart.sh     -- kills, then DELEGATES to ensure.sh. It must not
 #                                  carry its own launch line: the box's installed copy
 #                                  did, and silently lacked the CDP flags (2026-08-18).
-#   3. setup-gvbridge.sh        -- the opt-in, never-enabled legacy snap-Chromium unit.
-#                                  Superseded, but it is a launch path that exists.
+#
+# (A third path, setup-gvbridge.sh's opt-in legacy snap-Chromium + extension unit,
+# was removed on 2026-12-05 with the extension. Every launch is now asserted to
+# carry NO --load-extension: a dead flag pointing at unreviewed code.)
 #
 # NOT a bridge launch path: CookieRetriever.cs (gv-login) starts Chrome on its OWN
 # profile (chrome-debug-profile), never on ~/.config/gv-bridge-chrome.
@@ -96,16 +98,18 @@ assert_argv() {  # <label> <recorded-argv-file>
         [ "$(count_line "$c" "$rec")" = 1 ] && say ok "${label}: ${c}" \
                                             || say fail "${label}: ${c} missing"
     done
+    grep -q -- '--load-extension' "$rec" && say fail "${label}: --load-extension present (the extension is gone; Chrome ignores the flag)" \
+                                         || say ok   "${label}: no --load-extension"
     grep -q -- 'password-store' "$rec" && say fail "${label}: --password-store present (destroys the v11 cookies)" \
                                        || say ok   "${label}: no --password-store"
 }
 
 # Installs ENSURE and RESTART side by side, the way ~/bin holds them, and runs them.
-check_all() {  # <ensure> <restart> <setup>
-    local ensure="$1" restart="$2" setup="$3"
+check_all() {  # <ensure> <restart>
+    local ensure="$1" restart="$2"
     failed=0
-    local bin="${WORK}/bin" prof="${WORK}/profile" ext="${WORK}/ext"
-    rm -rf "$bin" "$prof" "$ext"; mkdir -p "$bin" "$prof"
+    local bin="${WORK}/bin" prof="${WORK}/profile"
+    rm -rf "$bin" "$prof"; mkdir -p "$bin" "$prof"
     install -m 755 "$ensure"  "${bin}/gv-bridge-ensure.sh"
     install -m 755 "$restart" "${bin}/gv-bridge-restart.sh"
 
@@ -114,20 +118,13 @@ check_all() {  # <ensure> <restart> <setup>
     # GV_BRIDGE_CDP_PORT is deliberately NOT set: the default is what the box runs.
     unset GV_BRIDGE_CDP_PORT
 
-    # Path 1, both branches of the --load-extension conditional: the array is built
-    # in two appends around it, so a flag in the wrong half would vanish in one.
+    # Path 1: the launch line itself.
     rm -f "${WORK}/rec"
-    env "${env_[@]}" RECORD="${WORK}/rec" GV_BRIDGE_EXTENSION_DIR="${WORK}/absent" \
-        bash "${bin}/gv-bridge-ensure.sh" >/dev/null 2>&1
-    assert_argv "ensure (no extension dir)" "${WORK}/rec"
-
-    mkdir -p "$ext"; rm -f "${WORK}/rec"
-    env "${env_[@]}" RECORD="${WORK}/rec" GV_BRIDGE_EXTENSION_DIR="$ext" \
-        bash "${bin}/gv-bridge-ensure.sh" >/dev/null 2>&1
-    assert_argv "ensure (extension dir present)" "${WORK}/rec"
+    env "${env_[@]}" RECORD="${WORK}/rec" bash "${bin}/gv-bridge-ensure.sh" >/dev/null 2>&1
+    assert_argv "ensure" "${WORK}/rec"
 
     # --print-config must report the argv that is launched, not a second list.
-    env "${env_[@]}" GV_BRIDGE_EXTENSION_DIR="$ext" bash "${bin}/gv-bridge-ensure.sh" --print-config \
+    env "${env_[@]}" bash "${bin}/gv-bridge-ensure.sh" --print-config \
         2>/dev/null | sed -n 's/^chrome_arg=//p' > "${WORK}/printed"
     # ensure's recorded argv is: --user --collect google-chrome <CHROME_ARGS...>
     tail -n +4 "${WORK}/rec.argv" > "${WORK}/launched"
@@ -137,7 +134,7 @@ check_all() {  # <ensure> <restart> <setup>
 
     # Path 2: the nightly recycle, run for real against the ensure beside it.
     rm -f "${WORK}/rec"
-    env "${env_[@]}" RECORD="${WORK}/rec" GV_BRIDGE_EXTENSION_DIR="${WORK}/absent" \
+    env "${env_[@]}" RECORD="${WORK}/rec" \
         bash "${bin}/gv-bridge-restart.sh" >/dev/null 2>&1
     assert_argv "restart -> relaunch" "${WORK}/rec"
     # And it must not own a launch line of its own (comments excluded).
@@ -147,33 +144,22 @@ check_all() {  # <ensure> <restart> <setup>
         say ok   "restart: no launch line of its own -- delegates to ensure.sh"
     fi
 
-    # Path 3: the legacy unit's ExecStart block in setup-gvbridge.sh (static: running
-    # it would need sudo and snap). The block runs from ExecStart= to the URL.
-    sed -n '/^ExecStart=\${CHROME_BIN}/,/https:\/\/voice.google.com/p' "$setup" > "${WORK}/legacy"
-    if [ ! -s "${WORK}/legacy" ]; then
-        say fail "legacy unit: ExecStart block not found in setup-gvbridge.sh"
-    elif grep -v '^[[:space:]]*#' "${WORK}/legacy" | grep -qF -- "$FLAG"; then
-        say ok   "legacy unit: ${FLAG}"
-    else
-        say fail "legacy unit: ${FLAG} missing"
-    fi
-
     [ "$failed" -eq 0 ]
 }
 
 # --- 1. the real files ------------------------------------------------------------
 QUIET=0
 echo "=== the shipped files ==="
-check_all "${SRC}/gv-bridge-ensure.sh" "${SRC}/gv-bridge-restart.sh" "${SRC}/setup-gvbridge.sh"
+check_all "${SRC}/gv-bridge-ensure.sh" "${SRC}/gv-bridge-restart.sh"
 real_ok=$?
 
 # --- 2. mutations: every one must be caught ------------------------------------------
 QUIET=1
 M="${WORK}/mutants"; mkdir -p "$M"
 caught=0; total=0
-mutant() {  # <description> <ensure> <restart> <setup>
+mutant() {  # <description> <ensure> <restart>
     total=$((total + 1))
-    if check_all "$2" "$3" "$4"; then
+    if check_all "$2" "$3"; then
         printf '  FAIL mutation NOT caught: %s\n' "$1"
     else
         printf '  PASS mutation caught (%d check(s) red): %s\n' "$failed" "$1"
@@ -181,20 +167,20 @@ mutant() {  # <description> <ensure> <restart> <setup>
     fi
 }
 
-E="${SRC}/gv-bridge-ensure.sh"; R="${SRC}/gv-bridge-restart.sh"; S="${SRC}/setup-gvbridge.sh"
+E="${SRC}/gv-bridge-ensure.sh"; R="${SRC}/gv-bridge-restart.sh"
 
 echo "=== mutations ==="
 grep -vxF -- "  ${FLAG}" "$E" > "${M}/ensure-deleted"
-mutant "ensure.sh with the flag line deleted" "${M}/ensure-deleted" "$R" "$S"
+mutant "ensure.sh with the flag line deleted" "${M}/ensure-deleted" "$R"
 
 sed "s|^  ${FLAG}\$|  # ${FLAG}|" "$E" > "${M}/ensure-commented"
-mutant "ensure.sh with the flag commented out (a grep would still find it)" "${M}/ensure-commented" "$R" "$S"
+mutant "ensure.sh with the flag commented out (a grep would still find it)" "${M}/ensure-commented" "$R"
 
 # Flag moved into --print-config's output only: the self-report claims it, the launch lacks it.
 grep -vxF -- "  ${FLAG}" "$E" \
   | sed "s|^  printf 'chrome_arg=%s\\\\n' \"\${CHROME_ARGS\[@\]}\"\$|&\n  printf 'chrome_arg=%s\\\\n' '${FLAG}'|" \
   > "${M}/ensure-printonly"
-mutant "ensure.sh reporting the flag in --print-config but not launching with it" "${M}/ensure-printonly" "$R" "$S"
+mutant "ensure.sh reporting the flag in --print-config but not launching with it" "${M}/ensure-printonly" "$R"
 
 # The box's INSTALLED restart shape (2026-07-16): its own launch line, no flag.
 cat > "${M}/restart-own-launch" <<'EOF'
@@ -203,7 +189,7 @@ cat > "${M}/restart-own-launch" <<'EOF'
 set -u
 systemd-run --user --collect google-chrome --user-data-dir="${GV_BRIDGE_PROFILE}" --disable-renderer-backgrounding --disable-background-timer-throttling --ozone-platform=wayland --remote-debugging-port=9224 https://voice.google.com
 EOF
-mutant "restart.sh launching Chrome itself without the flag (the box's installed shape)" "$E" "${M}/restart-own-launch" "$S"
+mutant "restart.sh launching Chrome itself without the flag (the box's installed shape)" "$E" "${M}/restart-own-launch"
 
 # The three below escaped the first version of this test (pre-merge review 2026-09-25).
 # An extra flagless launch BEFORE the handoff, spelled so the grep cannot see it.
@@ -214,21 +200,22 @@ sd=systemd
 "${sd}-run" --user --collect "google""-chrome" --user-data-dir="${GV_BRIDGE_PROFILE}" https://voice.google.com
 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gv-bridge-ensure.sh"
 EOF
-mutant "restart.sh with an obfuscated extra launch before delegating" "$E" "${M}/restart-extra-launch" "$S"
+mutant "restart.sh with an obfuscated extra launch before delegating" "$E" "${M}/restart-extra-launch"
 
 sed 's|^systemd-run --user --collect google-chrome "\${CHROME_ARGS\[@\]}"|systemd-run --user --collect google-chrome --mute-audio; &|' "$E" > "${M}/ensure-twice"
-mutant "ensure.sh launching twice, the first time without the flag" "${M}/ensure-twice" "$R" "$S"
+mutant "ensure.sh launching twice, the first time without the flag" "${M}/ensure-twice" "$R"
 
 sed 's|GV_BRIDGE_CDP_PORT:-9224|GV_BRIDGE_CDP_PORT:-9225|' "$E" > "${M}/ensure-port"
-mutant "ensure.sh with its default CDP port drifted to 9225" "${M}/ensure-port" "$R" "$S"
+mutant "ensure.sh with its default CDP port drifted to 9225" "${M}/ensure-port" "$R"
 
-grep -vF -- "    ${FLAG} \\\\" "$S" > "${M}/setup-deleted"
-mutant "setup-gvbridge.sh legacy unit without the flag" "$E" "$R" "${M}/setup-deleted"
+# The dead extension flag put back (removed 2026-12-05): must go red.
+sed "s|^  ${FLAG}\$|&\n  --load-extension=/opt/rotary-phone/ChromeExtension|" "$E" > "${M}/ensure-extension"
+mutant "ensure.sh launching with --load-extension again" "${M}/ensure-extension" "$R"
 
 # Sanity for the mutation harness itself: each mutant must actually differ from its source,
 # or a "caught" above could be a broken harness rather than a working check.
 for pair in "ensure-deleted:$E" "ensure-commented:$E" "ensure-printonly:$E" "ensure-twice:$E" \
-            "ensure-port:$E" "setup-deleted:$S"; do
+            "ensure-port:$E" "ensure-extension:$E"; do
     total=$((total + 1))
     if cmp -s "${M}/${pair%%:*}" "${pair#*:}"; then
         printf '  FAIL mutant %s is identical to its source -- the mutation did not apply\n' "${pair%%:*}"
