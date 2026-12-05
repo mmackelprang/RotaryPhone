@@ -42,7 +42,7 @@ gv-bridge-ensure.sh
   -> the API calls Google's HTTP API directly for SMS and voicemail
 ```
 
-The Chrome extension under `ChromeExtension/` is **superseded** and is not loaded. See
+The bridge Chrome runs no extension. The old GV Bridge extension was removed on 2026-12-05. See
 [The extension is no longer in the path](#the-extension-is-no-longer-in-the-path).
 
 The box is shared with Radio Console, which runs a fullscreen kiosk in its own Chrome. Read
@@ -121,8 +121,8 @@ It verifies Chrome is installed, installs `gv-bridge-ensure.sh` and `gv-bridge-r
 installs the watchdog and nightly-restart systemd **user** units, enables the 2-minute watchdog timer,
 creates the login autostart entry and a desktop shortcut. No `sudo` is needed. Do not re-run it on
 every deploy: it re-applies the autostart entry and the shortcut, which `install-gv-bridge.sh`
-deliberately does not. `--with-legacy-extension-service` provisions the superseded snap-Chromium
-configuration; it is installed but never enabled, and there is no reason to use it.
+deliberately does not. (Its `--with-legacy-extension-service` option, for the superseded snap-Chromium
+configuration, was removed on 2026-12-05 with the extension.)
 
 Then:
 
@@ -354,10 +354,9 @@ Flags worth knowing about:
 | `--disable-background-timer-throttling`, `--disable-renderer-backgrounding` | Keep a background page's timers and renderer priority up |
 | `--ozone-platform=wayland` | Native Wayland |
 | `--window-position=10000,10000` | A no-op under Wayland, kept because the running process carries it |
-| `--load-extension=/opt/rotary-phone/ChromeExtension` | Ignored by Chrome since v137; kept so the command line matches the running process |
 
-`deploy/tests/check-bridge-chrome-flags.sh` pins the CDP flags, `--disable-backgrounding-occluded-windows`
-and the absence of `--password-store`.
+`deploy/tests/check-bridge-chrome-flags.sh` pins the CDP flags, `--disable-backgrounding-occluded-windows`,
+and the absence of `--password-store` and `--load-extension`.
 
 ### Exit codes and the launch lock
 
@@ -537,7 +536,6 @@ There is no `GVBridge:HT801Ip` key; it was removed.
 | `/opt/rotary-phone/refresh-gv-cookies.sh` | Box-side cron (`*/20`, also `rotary-phone-cookies.service`) that calls `refresh-from-browser`, then mutes the GV tab. Keep it: it is the backstop that revalidates a stale browser session unattended; the in-process retries (`StaleBrowserRetryDelaysMinutes`) only shorten the wait for it. Source is `deploy/refresh-gv-cookies.sh`, installed by `install-gv-cookie-refresh.sh` on every deploy (drift group `cookies`) |
 | `/opt/rotary-phone/mute-gv-browser.py` | Mutes `voice.google.com` tabs over CDP `:9224`. Every wait is bounded, and the cron also runs it under `timeout 20`. Exit codes: 3 = the GV page did not answer, 4 = no GV page. Source is `deploy/mute-gv-browser.py` |
 | `/opt/rotary-phone/gv-bridge-tab-repair.py` | Self-repair for a stuck GV page. After 3 consecutive 3s or 4s from the mute (1 h), at most once per 6 h, the cron runs it. It opens a background GV tab, verifies the tab loaded, and closes the stuck one. It starts `gv-bridge-restart.service` only if the new tab never answered at all. A sign-out (`accounts.google.com` or the `workspace.google.com/products/voice` landing page), an offline error page, or any other answer never triggers a restart. It skips the repair while gv-auto-relogin holds its lock. State lives in `~/.local/state/gv-tab-repair/`. Read it with `journalctl -t gv-cookie-refresh --since -1d \| grep tab-repair` |
-| `/opt/rotary-phone/ChromeExtension/` | Superseded extension source. Passed to Chrome but not loaded |
 | `~/bin/gv-session-alarm.sh` | Session alarm (`install-gv-session-alarm.sh`; timer off until `--enable`) |
 | `/opt/rotary-phone/gv-account.conf` | Auto-relogin credential, mode 600, owner-populated |
 | `~/bin/gv-auto-relogin.sh`, `gv-auto-relogin-breaker.sh`, `gv-cdp.py` | Auto-relogin actuator, circuit breaker and CDP helper |
@@ -701,8 +699,12 @@ loads after the next login.
 
 ### The extension is no longer in the path
 
-Chrome has ignored `--load-extension` since v137, and the live profile lists only Chrome's built-in
-extensions (verified 2026-08-18). Calls work regardless: audio runs on the SIPSorcery DTLS-SRTP path
+Chrome has ignored `--load-extension` since v137, and the live profile listed only Chrome's built-in
+extensions (verified 2026-08-18; `Target.getTargets` showed no extension target on 2026-12-05). The flag,
+`/opt/rotary-phone/ChromeExtension/` and setup's legacy snap-Chromium option were removed on 2026-12-05,
+because a dead flag pointing at unreviewed code is how `mute-gv-browser.py` went unnoticed. Two superseded
+leftovers remain on the box and are not used: the disabled `gv-bridge-chrome.service` user unit and its
+snap profile `~/snap/chromium/common/gv-bridge-profile/`. Calls work regardless: audio runs on the SIPSorcery DTLS-SRTP path
 inside the server, and answer and hang-up go over SIP rather than through the browser page. A live call
 on 2026-08-18 reported `inboundFramesSent: 345`, `outboundFramesReceived: 341`,
 `bidirectionalAudio: true` and zero errors. Do not write code that assumes the extension is loaded.

@@ -494,7 +494,6 @@ if ($rsyncAvailable) {
   #                                                (anchored, top level only) so the cron never
   #                                                fires into the gap between the two.
   #   /opt/rotary-phone/scripts/
-  #   /opt/rotary-phone/ChromeExtension/
   #   /opt/rotary-phone/*.bak*                  <- every hand-made config backup
   # (/opt/rotary-phone/deploy/ is deleted too, then re-created by the scp step below.)
   # The tar branch does not delete, which is why this has never been seen: rsync has
@@ -785,24 +784,9 @@ if (Test-Path $scriptsDir) {
   if ($scriptsScpExit -ne 0) { throw "failed to copy scripts/ to ${SshTarget} (exit $scriptsScpExit) -- the box would be left with stale or absent HFP monitor scripts" }
 }
 
-# Copy Chrome extension (GV Bridge) to both deploy path and snap-accessible path
-$extensionDir = Join-Path $RepoRoot "ChromeExtension"
-if (Test-Path $extensionDir) {
-  Write-Host "  Copying Chrome extension..." -ForegroundColor Yellow
-  ssh $SshTarget "mkdir -p ${TargetPath}/ChromeExtension"
-  $extMkdirExit = $LASTEXITCODE
-  if ($extMkdirExit -ne 0) { throw "failed to create ${TargetPath}/ChromeExtension on ${SshTarget} (exit $extMkdirExit)" }
-  scp -r ($extensionDir -replace '\\', '/') "${SshTarget}:${TargetPath}/"
-  $extScpExit = $LASTEXITCODE
-  if ($extScpExit -ne 0) { throw "failed to copy ChromeExtension/ to ${SshTarget} (exit $extScpExit) -- the box would be left with a stale extension" }
-  # Also update the snap-accessible copy if it exists (for running Chromium)
-  #
-  # ⚠ Deliberately NOT exit-checked, and it must stay that way. The remote side is
-  # already guarded by `if [ -d … ]`, the snap profile belongs to the SUPERSEDED
-  # legacy configuration (see setup-gvbridge.sh step 7), and its absence is the
-  # normal state on this box. Making this throw would fail every deploy.
-  ssh $SshTarget "if [ -d ~/snap/chromium/common/gv-bridge-profile/Extension ]; then cp -r ${TargetPath}/ChromeExtension/* ~/snap/chromium/common/gv-bridge-profile/Extension/ && echo '  Extension updated in snap profile'; fi"
-}
+# (No Chrome extension copy: the GV Bridge extension, its --load-extension flag and
+# /opt/rotary-phone/ChromeExtension/ were removed on 2026-12-05. Chrome had ignored the
+# flag since v137 and the source left the repo in 4e24f88.)
 
 # Copy deploy shell scripts (setup-gvbridge.sh, gv-bridge-ensure.sh, gv-bridge-restart.sh)
 # and the systemd unit files setup-gvbridge.sh installs from deploy/systemd.

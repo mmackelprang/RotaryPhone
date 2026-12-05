@@ -107,7 +107,7 @@ About 98 frames are therefore detached but retained, roughly one every 28 minute
 **What is ruled in and out so far** (2026-12-05, read-only):
 - **The stale extension is not loaded.** `Target.getTargets` on the browser lists no extension target, which
   confirms that Chrome 151 ignores `--load-extension`. The flag and `/opt/rotary-phone/ChromeExtension/`
-  are dead weight, left for a separate cleanup.
+  were removed on 2026-12-05 (`chore/remove-dead-extension`).
 - **Our 20-minute CDP calls create no frames by design:** `Network.getCookies`, one idempotent
   `Runtime.evaluate` and now `Performance.getMetrics`. Whether they trigger one is still to be shown from
   the curve below.
