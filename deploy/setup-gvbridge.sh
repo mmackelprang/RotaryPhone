@@ -12,7 +12,7 @@
 # It holds ONE logged-in Google Voice session. RotaryPhone's API scrapes that
 # session's cookies over CDP and calls Google's HTTP API for SMS and voicemail.
 # It does NOT carry call audio and does NOT drive answer/hangup — those run over
-# SIP + DTLS-SRTP inside the .NET service (see the "superseded" note in step 7).
+# SIP + DTLS-SRTP inside the .NET service (see docs/SETUP-GVBridge.md).
 #
 # What this does (default path — no sudo required):
 #   1. Verifies Google Chrome is installed
