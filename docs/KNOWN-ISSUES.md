@@ -108,9 +108,10 @@ About 98 frames are therefore detached but retained, roughly one every 28 minute
 - **Our 20-minute CDP calls create no frames by design:** `Network.getCookies`, one idempotent
   `Runtime.evaluate` and now `Performance.getMetrics`. Whether they trigger one is still to be shown from
   the curve below.
-- **Not only steady growth.** Between 14:31 and 14:36 an inbound call arrived (14:32). In that window
-  `Documents` went 104 to 106, listeners +240, nodes +1,190, and the renderer gained ~86 MB in 10 minutes.
-  Page activity such as calls and messages may add growth on top of the timer-like frame leak.
+- **A call is not what leaks.** An inbound call arrived at 14:32. By 14:36 `Documents` had gone from 104
+  to 106, with listeners +240 and nodes +1,190. By 14:46 `Documents` was back at 104 and the heap was
+  1.098 GB, below the 1.113 GB it held before the call, so the call's objects were collected. `Frames`
+  stayed at 104 throughout.
 - The open lead from the report stands: Google's `accounts.google.com/RotateCookiesPage` iframe, created on
   a schedule and dropped from the DOM while its window is still referenced. It is unconfirmed, and if true
   it is Google's to fix.
